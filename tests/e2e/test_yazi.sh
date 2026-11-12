@@ -114,6 +114,27 @@ launch --cwd
 check_contains "with no Omarchy helper it falls back to home" "--dir=$HOME_DIR" \
       "$(grep '^xdg-terminal-exec' "$LOG")"
 
+# A path argument is what `%f` in the desktop entry passes: `xdg-open ~/Downloads` must open *Downloads*,
+# not the home directory with the argument quietly dropped (which is what it did before this was written).
+mkdir -p "$TMP/Downloads"
+launch "$TMP/Downloads"
+check_contains "a directory argument is opened as given" "--dir=$TMP/Downloads" \
+      "$(grep '^xdg-terminal-exec' "$LOG")"
+
+# A *file* argument means the directory holding it — that is what "show in folder" means.
+printf 'notes\n' > "$TMP/Downloads/notes.txt"
+launch "$TMP/Downloads/notes.txt"
+check_contains "a file argument opens its directory" "--dir=$TMP/Downloads" \
+      "$(grep '^xdg-terminal-exec' "$LOG")"
+
+# An argument that does not exist is not silently ignored: it says so, and opens home.
+: > "$LOG"
+err="$(launch "$TMP/no-such-dir" 2>&1 >/dev/null)"
+check_contains "an argument that is not there is reported" "does not exist" "$err"
+check_contains "and the home directory is opened instead" "--dir=$HOME_DIR" \
+      "$(grep '^xdg-terminal-exec' "$LOG")"
+check_contains "with the reason on stderr, not in the desktop's face" "$TMP/no-such-dir" "$err"
+
 printf 'end to end: the installed chain\n'
 
 # Install into a throwaway HOME and run the *installed* launcher, so what is exercised is the object the

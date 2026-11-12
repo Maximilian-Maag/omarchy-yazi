@@ -82,16 +82,28 @@ def current_theme_dir(state: pathlib.Path | None = None) -> pathlib.Path:
     return (state or state_home()) / "omarchy" / "current" / "theme"
 
 
+def theme_name_file(state: pathlib.Path | None = None) -> pathlib.Path:
+    """The name Omarchy records for the applied theme: `<state>/omarchy/current/theme.name`."""
+    return (state or state_home()) / "omarchy" / "current" / "theme.name"
+
+
 def palette_path(state: pathlib.Path | None = None) -> pathlib.Path:
     return current_theme_dir(state) / "colors.toml"
 
 
 def theme_name(state: pathlib.Path | None = None) -> str:
-    """The applied theme's own name, read from where the `current/theme` link points.
+    """The applied theme's own name, as Omarchy records it.
 
-    A dangling or absent link answers "" rather than raising: `status` has to be able to report "no
-    theme applied" without a traceback, and that is a normal state on a fresh machine.
+    `current/theme.name` is the reliable source, and on a machine whose theme was installed from git it is
+    the *only* one: that theme is applied as a real directory, so `current/theme` is not a symlink and
+    resolving the link cannot name it (measured on this machine: `current/theme` is a directory and
+    `theme.name` says `yellow-on-black`, which `omarchy theme current` agrees with). The symlink is kept as
+    the fallback for an Omarchy that only links, and a machine with neither answers "" rather than
+    inventing a name — `status` has to be able to report "no theme applied" without a traceback.
     """
+    named = read_text(theme_name_file(state)).strip()
+    if named:
+        return named
     link = current_theme_dir(state)
     try:
         if link.is_symlink():
@@ -566,6 +578,28 @@ def flavor_state(palette: dict[str, str], generated: str, selected: str) -> dict
     }
 
 
+def desktop_entry_file(name: str = DESKTOP_ENTRY, data_home: pathlib.Path | None = None,
+                       data_dirs: Sequence[str] | None = None) -> pathlib.Path | None:
+    """Where the desktop finds `name` — searched in the order the desktop itself searches.
+
+    The user's data directory comes first, which is what lets this plugin's own entry (whose `Exec` spawns a
+    terminal) take precedence over the package's `Terminal=true` one for *every* caller. `status` reports
+    which file that turned out to be, because "the mime default says yazi.desktop" and "yazi.desktop is the
+    entry I installed" are two different facts, and only the first one was ever visible before.
+    """
+    home = data_home or pathlib.Path(os.environ.get("XDG_DATA_HOME")
+                                     or os.path.expanduser("~/.local/share"))
+    roots = [home]
+    if data_dirs is None:
+        data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots.extend(pathlib.Path(directory) for directory in data_dirs if directory)
+    for root in roots:
+        candidate = root / "applications" / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     """Report the whole chain, so "why is my yazi not themed / not the file manager" is one command."""
     state = pathlib.Path(args.state_home) if args.state_home else state_home()
@@ -581,6 +615,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     theme_text = read_text(theme_file)
     _, action = select(theme_text, selection_slots(palette))
     handler = directory_handler()
+    entry = desktop_entry_file()
 
     payload = {
         "version": VERSION,
@@ -595,6 +630,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         "yazi": yazi_version(),
         "directory_handler": handler,
         "directory_handler_is_yazi": handler == DESKTOP_ENTRY,
+        "directory_entry": str(entry) if entry else "",
+        "directory_entry_is_ours": bool(entry) and read_text(entry).startswith(MARKER),
         "bindings": str(fragment),
         "bindings_installed": fragment.exists(),
         "bindings_required": main.exists() and "yazi-bindings" in read_text(main),
@@ -609,7 +646,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("yazi: not installed (omarchy pkg add yazi)")
     else:
         print(f"yazi {payload['yazi']}")
-    print(f"applied theme: {payload['applied_theme'] or '(none)'} — {palette_file}"
+    print(f"applied theme: {payload['applied_theme'] or '(no name recorded; the palette is still read)'} "
+          f"— {palette_file}"
           f"{'' if payload['palette_present'] else ' (missing)'}")
     if not payload["flavor_present"]:
         print(f"flavor: not generated yet — run `omarchy-yazi theme` ({flavour_file})")
@@ -619,8 +657,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"flavor: {flavour_file} "
               f"({'current' if payload['flavor_current'] else 'STALE — run `omarchy-yazi theme`'})")
     print(f"theme.toml: {action}")
-    print(f"opening a folder: {handler or '(nothing claims it)'}"
-          f"{'' if payload['directory_handler_is_yazi'] else ' — expected ' + DESKTOP_ENTRY}")
+    print(f"opening a folder: {payload['directory_handler'] or '(nothing claims it)'}")
+    entry = payload["directory_entry"]
+    if entry:
+        note = "" if payload["directory_entry_is_ours"] else \
+            " — the package's entry, whose `Terminal=true` xdg-open does not honour (re-run install.sh)"
+        print(f"  the entry in effect: {entry}{note}")
+    else:
+        print("  the entry in effect: none found — is yazi's entry missing from this desktop?")
+    if not payload["directory_handler_is_yazi"]:
+        print(f"  expected {DESKTOP_ENTRY} to open a folder: `xdg-mime default {DESKTOP_ENTRY} inode/directory`")
     print(f"keybindings: {'installed' if payload['bindings_installed'] else 'not installed'}"
           f"{'' if payload['bindings_required'] else ' and not required from hyprland.lua'}")
     return EXIT_OK

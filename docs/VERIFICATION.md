@@ -35,10 +35,14 @@ Each of these was read off the machine rather than assumed, and each one decides
   `-cwd` variant for `SUPER + ALT + SHIFT + F`, where `{ omarchy = "x" }` becomes `omarchy-launch-x` on
   PATH (`helpers.lua`) and `o.rebind` removes an existing binding first (`helpers.lua:154`). Hence the two
   `o.rebind` calls and the launcher that has to be on PATH by name.
-- **The applied theme** lives at `~/.local/state/omarchy/current/theme` as a symlink to
-  `themes/<name>` (which is how `status` can print the theme's own name), and `colors.toml` inside it.
-  The palette keys read here are the ones the applied "yellow on black" theme actually defines
-  (`accent`, `selection`, `muted`, `background`, `foreground`, `red`, `green`, `yellow`, `orange`,
+- **The applied theme** is recorded in two places on Omarchy, and they are not equivalent:
+  `~/.local/state/omarchy/current/theme` and `~/.local/state/omarchy/current/theme.name`. On this machine
+  `current/theme` is a real *directory* (the theme is a git clone that was applied in place, with
+  `colors.toml` symlinked into the checkout) and only `theme.name` names it — reading the name off a
+  symlink therefore reported "no name" while the palette was being read correctly all along, which is what
+  `omarchy theme current` (`Yellow On Black`) disagreed with. `status` now takes the name from `theme.name`
+  and keeps the symlink as the fallback. The palette keys read here are the ones the applied theme actually
+  defines (`accent`, `selection`, `muted`, `background`, `foreground`, `red`, `green`, `yellow`, `orange`,
   `bright_foreground`), each with a documented fallback chain.
 - **Nautilus stays installed.** Removing a package is the user's decision, not an installer's, and other
   parts of Omarchy still reference it. `status` prints whichever application currently answers for
@@ -57,16 +61,20 @@ Each of these was read off the machine rather than assumed, and each one decides
 
 ## What needs a person at the machine
 
-Two things a script cannot honestly claim, and both were done by hand after the install:
+One thing a script cannot honestly claim, plus one it can only half-check.
 
-1. **A real folder opening in yazi.** `xdg-open ~/Downloads` (and a double-clicked folder in a file
-   dialog) must open a terminal window running yazi **in that directory** — this is the one claim the
-   whole plugin rests on, and it depends on the desktop's `Terminal=true` handling, which a stub cannot
-   exercise.
+1. **A real folder opening in yazi — measured here, for both routes.** `gio open ~/Downloads` opened a
+   window titled *Yazi: Downloads*. `xdg-open ~/Downloads` opened the same window through this plugin's
+   entry, and the running `yazi` process's `/proc/<pid>/cwd` was the directory `~/Downloads` points at
+   (it is a symlink into the user's Nextcloud folder here) — i.e. the directory asked for, resolved, which
+   is the strongest evidence available without a person watching. Before the entry and the launcher's path
+   argument existed, that same command produced no window at all and
+   `Error: Inappropriate ioctl for device (os error 25)`.
 2. **The keys reaching the launcher.** `SUPER + SHIFT + F` and `SUPER + ALT + SHIFT + F` after the
    `hyprctl reload` the installer ran: yazi must appear in the home directory and in the active terminal's
-   directory respectively. A binding only exists once the config has been loaded, so this is checked after
-   a reload rather than assumed from the install succeeding.
+   directory respectively. A binding only exists once the config has been loaded, and only a keypress
+   exercises Hyprland's dispatcher end to end — the launcher's argv is pinned by the e2e suite, the
+   dispatcher's behaviour is not something a script here can press.
 
 Where a check could not be made, this file says so rather than implying otherwise. In particular the e2e
 suite asserts yazi's desktop entry *when the package is installed* and prints a note when it is not

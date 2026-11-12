@@ -60,6 +60,8 @@ class SessionCase(unittest.TestCase):
         self.palette = self.state / "omarchy" / "current" / "theme" / "colors.toml"
         (self.state / "omarchy" / "current" / "theme").parent.mkdir(parents=True)
         (self.state / "omarchy" / "current" / "theme").symlink_to(self.theme)
+        # Omarchy records the applied theme's name beside it, which is where `status` reads it from.
+        (self.state / "omarchy" / "current" / "theme.name").write_text("yellow-on-black\n")
         self.calls = []
         self.mime_answer = "yazi.desktop\n"
         self.yazi_answer = "Yazi\n    Version: 26.9.1 (Arch Linux 2026-09-04)\n"
@@ -230,7 +232,8 @@ class StatusCommandCase(SessionCase):
         code, out, _err = self.status_argv("--json")
         self.assertEqual(code, yazi.EXIT_OK)
         payload = json.loads(out)
-        self.assertEqual(payload["applied_theme"], "yellow")
+        self.assertEqual(payload["applied_theme"], "yellow-on-black",
+                         "the name Omarchy recorded, not the basename of whatever the link happens to point at")
         self.assertTrue(payload["flavor_present"])
         self.assertTrue(payload["flavor_generated_by_us"])
         self.assertTrue(payload["flavor_current"])

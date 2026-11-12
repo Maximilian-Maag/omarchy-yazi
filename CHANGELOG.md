@@ -15,11 +15,20 @@ All notable changes to omarchy-yazi are documented here.
   `omarchy-cmd-terminal-cwd`, with the home directory as the fallback on a box without that helper). Both
   are `o.rebind`, because both keys already carry Omarchy's binding for its preinstalled Files app, and
   two bindings on one key would be decided by registration order.
-- **A launcher that starts yazi the way a double-clicked folder would**:
-  `bin/omarchy-launch-yazi [--cwd]` runs it through `xdg-terminal-exec` with the app-id
-  `org.omarchy.yazi` — the same mechanism that runs a `Terminal=true` desktop entry, so the keybinding
-  and the desktop entry cannot drift apart, and Omarchy's own terminal preference list decides which
-  terminal appears.
+- **A launcher that opens the directory it was asked for**: `bin/omarchy-launch-yazi [<path>|--cwd]` runs
+  yazi through `xdg-terminal-exec` with the app-id `org.omarchy.yazi` — the same mechanism that runs a
+  `Terminal=true` desktop entry, so the keybinding, `xdg-open <dir>` and an application's "show in folder"
+  cannot drift apart, and Omarchy's own terminal preference list decides which terminal appears. A path
+  argument (what `%f` passes) opens that directory, a *file* argument opens its directory, and a path that
+  is not there is reported on stderr rather than silently replaced by the home directory.
+- **A desktop entry of its own, installed into `~/.local/share/applications`.** Yazi's package entry says
+  `Terminal=true`. Callers that honour that (glib: `gio open`, a GTK file dialog's "show in folder") work;
+  `xdg-open` does **not** — it ran bare `yazi` with no terminal attached and yazi exited with
+  *Inappropriate ioctl for device*, so nothing opened at all (measured on this machine, see
+  `docs/VERIFICATION.md`). This plugin's entry sits earlier in XDG precedence, runs the launcher and sets
+  `Terminal=false` — because the launcher is what starts the terminal — so every caller gets a window. Both
+  the installer and the uninstall only ever touch an entry carrying this plugin's marker, so a
+  `yazi.desktop` you wrote yourself is neither overwritten nor deleted.
 - **Themed from the applied theme, live.** `omarchy-yazi theme` reads
   `~/.local/state/omarchy/current/theme/colors.toml` and generates
   `~/.config/yazi/flavors/omarchy.yazi/flavor.toml` — a yazi *flavor*, which yazi merges with the user's

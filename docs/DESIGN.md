@@ -22,6 +22,22 @@ chain has three links that matter:
    question the desktop already answers — and the keybinding and a double-clicked folder would drift apart
    the first time someone changed their terminal.
 
+**Which link turned out to be the weak one, and why it needed a fourth piece.** Link 1 alone is not enough,
+because "the desktop starts a terminal for `Terminal=true`" is an assumption about the *caller*: glib does
+it (`gio open`, and so every GTK "show in folder"), and `xdg-open` does not — measured here, it ran bare
+`yazi` with no terminal attached, yazi exited with *Inappropriate ioctl for device*, and the user saw
+nothing happen at all. So the plugin installs its own entry into `~/.local/share/applications`, which the
+desktop searches *before* `/usr/share/applications`: same name, same mime type, but `Exec=omarchy-launch-yazi
+%f` and `Terminal=false`, because the launcher is what starts the terminal. Every caller now lands in link 3,
+and the entry and the keybinding run the same command. Two consequences worth stating:
+
+* `%f` means the launcher has to *use* its argument. The first version ignored it and always opened the home
+  directory — which looks like it works, and is wrong for exactly the case the entry exists for
+  (`xdg-open ~/Downloads`). A file argument opens its directory ("show in folder"), and a path that is not
+  there is reported on stderr instead of being silently swapped for `$HOME`.
+* Both the installer and the uninstall only touch an entry whose first line is this plugin's marker, so a
+  `yazi.desktop` written by the user is neither overwritten nor deleted — the same rule as `theme.toml`.
+
 The one thing this plugin deliberately does **not** do is remove the preinstalled Files app. Nautilus is
 still a dependency of other parts of Omarchy (`nautilus-python` extensions, the theme's background
 handling), and "which application opens a folder" is a per-user setting — removing a package is a decision
