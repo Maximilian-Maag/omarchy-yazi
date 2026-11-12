@@ -1,0 +1,72 @@
+{
+  "_about": [
+    "Mutation-test targets for this plugin. Each target names the file to mutate and the test",
+    "command that must notice a change (the fast suite that covers it). Run with tools/mutator.py,",
+    "or as part of tools/run_tests.sh.",
+    "min_kill_rate is the floor: below it the run fails, and a target that yields no mutants at all",
+    "fails too, so a mutation pass can never be green over nothing.",
+    "per_operator caps how many occurrences of each operator are mutated (determinism and runtime).",
+    "equivalent lists survivors that were PROVEN unobservable by applying the mutant and diffing the",
+    "target's full test output against the baseline (they are excluded from the denominator, never",
+    "counted as kills) — each names its (line, kind) and a reason. A proof is removed when a test is",
+    "later found that kills the mutant: a stale entry would excuse a survivor that is real.",
+    "exempt lists shipped sources deliberately not mutated, each with a reason; policy_check's",
+    "tests/no-gaps rule requires every source_globs match to be accounted for here or be a target.",
+    "The pure palette mapping in bin/omarchy-yazi carries the weight on purpose: it is where a change",
+    "is quiet (an accent that stops being used for the cursor line still produces valid TOML, and a",
+    "flavor that is merely less themed looks like a theme that was never applied), so it is the file",
+    "worth mutating hardest. The two shell scripts are mutated for their argument handling, which is",
+    "what decides whether a binding opens the right directory."
+  ],
+  "min_kill_rate": 0.8,
+  "timeout": 120,
+  "per_operator": 3,
+  "targets": [
+    {
+      "path": "bin/omarchy-yazi",
+      "lang": "python",
+      "tests": [
+        "python3",
+        "tests/test_unit_yazi.py"
+      ]
+    },
+    {
+      "path": "bin/omarchy-launch-yazi",
+      "lang": "shell",
+      "tests": [
+        "bash",
+        "tests/e2e/test_yazi.sh"
+      ]
+    },
+    {
+      "path": "hooks/yazi-theme-set",
+      "lang": "shell",
+      "tests": [
+        "bash",
+        "tests/shell/test_theme_set.sh"
+      ]
+    },
+    {
+      "path": "install.sh",
+      "lang": "shell",
+      "tests": [
+        "bash",
+        "tests/shell/test_install.sh"
+      ]
+    }
+  ],
+  "exempt": [
+    {
+      "path": "bin/bindings.lua",
+      "reason": "the Hyprland bindings fragment: two `o.rebind` calls whose only content is the key, the label and the launcher name. The mutation engine has no Lua language, and what the file must do is pinned by tests/test_regression_yazi.py (both keys, `rebind` rather than `bind`, the `--cwd` variant, and the launcher that actually exists) and by tests/shell/test_install.sh (the fragment is what install.sh copies, and the require line it adds names it)."
+    },
+    {
+      "path": "tools/policy_check.py",
+      "reason": "vendored checker, byte-identical to omarchy-qutebrowser's; covered by that repo's mutation suite"
+    },
+    {
+      "path": "tools/mutator.py",
+      "reason": "vendored mutation runner, byte-identical to omarchy-qutebrowser's; covered by that repo's mutation suite"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+# omarchy hook: theme-set — regenerate yazi's flavor from the theme that was just applied.
+#
+# `omarchy hook install` copies this file into the hooks directory under its BASENAME, so resolving the
+# plugin relative to the script's own directory would land in the hooks dir, NOT in this plugin. It
+# therefore self-locates: $OMARCHY_YAZI_DIR first (for a dev checkout), then the plugin directories
+# Omarchy loads from, then the ~/Work checkout this plugin is developed in.
+#
+# The hook never installs anything and never fails the theme set: if the CLI is not there, there is
+# nothing to do, and a theme change must not break because a plugin is half-installed.
+set -euo pipefail
+
+THEME=$(echo "${1:-}" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')
+[[ -z "$THEME" ]] && exit
+
+find_plugin() {
+  local base
+  for base in "${OMARCHY_YAZI_DIR:-}" \
+              "${XDG_DATA_HOME:-$HOME/.local/share}/omarchy/plugins/Maximilian-Maag.yazi" \
+              "$HOME/.local/share/omarchy/plugins/Maximilian-Maag.yazi" \
+              "$HOME/.config/omarchy/plugins/Maximilian-Maag.yazi" \
+              "$HOME/Work/omarchy-yazi"; do
+    if [[ -n "$base" && -x "$base/bin/omarchy-yazi" ]]; then
+      printf '%s\n' "$base"
+      return
+    fi
+  done
+  false
+}
+
+PLUGIN=""
+if found="$(find_plugin)"; then
+  PLUGIN="$found"
+fi
+[[ -z "$PLUGIN" ]] && exit
+
+# Regenerate. A refusal (exit 4: the user's theme.toml names another flavor) is not a failure here —
+# it is the plugin respecting a decision, and the CLI has already said so on stderr.
+"$PLUGIN/bin/omarchy-yazi" theme || true

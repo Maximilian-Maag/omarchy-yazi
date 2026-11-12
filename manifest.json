@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "Maximilian-Maag.yazi",
+  "name": "Yazi",
+  "version": "0.1.0",
+  "author": "Maximilian-Maag",
+  "license": "MIT",
+  "description": "Makes yazi the desktop's file manager, themed from the applied Omarchy theme: claims inode/directory for yazi's own desktop entry so xdg-open and every application's \"show in folder\" land there, points SUPER + SHIFT + F (and SUPER + ALT + SHIFT + F for the active terminal's directory) at it, and generates a yazi flavor from the live colors.toml — into a flavor of its own, so a theme change never touches the user's theme.toml beyond the one line that selects it.",
+  "kinds": [
+    "cli",
+    "hyprland-module"
+  ],
+  "activation": "auto",
+  "entryPoints": {},
+  "omarchy_meta": {
+    "installScript": "install.sh",
+    "hooks": [
+      "theme-set"
+    ],
+    "features": [
+      "Reads the applied theme live from ~/.local/state/omarchy/current/theme/colors.toml — no baked-in palette, any theme works",
+      "Generates ~/.config/yazi/flavors/omarchy.yazi/flavor.toml (a yazi flavor, which the user's theme.toml can still override style by style)",
+      "Selects that flavor in ~/.config/yazi/theme.toml: created when absent, otherwise edited additively — a [flavor] naming another flavor is left alone (and reported) unless --force",
+      "Claims only inode/directory for yazi.desktop: xdg-open, the file manager key and \"show in folder\" land in yazi, and nothing else about the desktop's mime types is touched",
+      "Hyprland bindings for SUPER + SHIFT + F and SUPER + ALT + SHIFT + F (the active terminal's directory)",
+      "theme-set hook regenerates the flavor on every theme change",
+      "status reports the applied theme, the generated flavor, which application opens a folder and whether the bindings are wired"
+    ]
+  }
+}

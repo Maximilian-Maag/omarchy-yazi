@@ -1,0 +1,382 @@
+"""Unit tests: the palette → flavor mapping, and selecting the flavor in the user's own file.
+
+Everything in `bin/omarchy-yazi` that can be decided without a machine is a pure function, and this is
+where it is decided: what a colour means when a theme does not define it, what a generated flavor looks
+like (it has to be *valid* TOML — yazi refuses to start on a syntax error, so a "mostly right" flavor is
+a broken file manager), and what happens to `theme.toml` — the one file in this plugin that belongs to
+the user rather than to the plugin.
+"""
+import pathlib
+import sys
+import tempfile
+import tomllib
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import cli  # noqa: E402
+
+yazi = cli.load()
+
+PALETTE = """
+mode = "dark"
+
+accent = "#ffcc00"
+selection = "#33301a"
+muted = "#3a3520"
+
+background = "#000000"
+lighter_background = "#1a1810"
+
+foreground = "#ffd700"
+dark_foreground = "#8a7300"
+bright_foreground = "#fff2b3"
+
+red = "#ffb000"
+green = "#e0c000"
+yellow = "#ffd700"
+orange = "#ffa000"
+"""
+
+
+class PaletteCase(unittest.TestCase):
+    def test_a_palette_is_read_as_key_value_pairs(self):
+        palette = yazi.parse_palette(PALETTE)
+        self.assertEqual(palette["accent"], "#ffcc00")
+        self.assertEqual(palette["mode"], "dark")
+        self.assertEqual(palette["bright_foreground"], "#fff2b3")
+
+    def test_a_comment_after_a_value_is_not_part_of_it(self):
+        # Omarchy writes `key = "#fff" # note` in some themes; a value that swallowed the comment would
+        # be a colour yazi cannot parse, i.e. the whole file refused.
+        palette = yazi.parse_palette('accent = "#ffcc00" # the accent\n')
+        self.assertEqual(palette, {"accent": "#ffcc00"})
+
+    def test_a_broken_line_does_not_take_the_other_colours_with_it(self):
+        # Tolerance is per line, on purpose: a half-written theme should still theme what it can.
+        palette = yazi.parse_palette('accent = "#ffcc00"\nthis is not a colour\nred = "#ffb000"\n')
+        self.assertEqual(palette, {"accent": "#ffcc00", "red": "#ffb000"})
+
+    def test_a_palette_with_nothing_readable_yields_nothing(self):
+        self.assertEqual(yazi.parse_palette("nonsense\n# only a comment\n"), {})
+
+    def test_a_bare_value_is_read(self):
+        self.assertEqual(yazi.parse_palette("mode = dark\n"), {"mode": "dark"})
+
+    def test_a_bare_hex_value_is_a_comment_not_a_colour(self):
+        # In TOML a `#` starts a comment, so `accent = #ffcc00` is an *unquoted* value followed by a
+        # comment — i.e. no value at all. Reading it as the colour would mean inventing a syntax the
+        # file does not have, and the fallback route covers the theme instead.
+        self.assertEqual(yazi.parse_palette("accent = #ffcc00\n"), {})
+
+    def test_single_quotes_work_too(self):
+        self.assertEqual(yazi.parse_palette("accent = '#ffcc00'\n"), {"accent": "#ffcc00"})
+
+
+class ColourCase(unittest.TestCase):
+    def test_the_first_defined_key_wins(self):
+        self.assertEqual(yazi.colour({"muted": "#111"}, "selection", "muted"), "#111")
+
+    def test_an_empty_value_counts_as_undefined(self):
+        # `selection = ""` is a theme saying nothing rather than saying black, and treating it as black
+        # would paint a highlight nobody asked for.
+        self.assertEqual(yazi.colour({"selection": "", "muted": "#111"}, "selection", "muted"), "#111")
+
+    def test_nothing_defined_falls_back_to_the_default(self):
+        self.assertEqual(yazi.colour({}, "accent", default="#abcdef"), "#abcdef")
+        self.assertEqual(yazi.colour({}, "accent"), "")
+
+
+class StyleCase(unittest.TestCase):
+    def test_only_the_parts_that_are_set_are_emitted(self):
+        self.assertEqual(yazi.style(fg="#fff"), '{ fg = "#fff" }')
+
+    def test_an_empty_colour_is_dropped_rather_than_written(self):
+        # yazi reads an empty colour as "inherit from the terminal", so writing it would produce exactly
+        # the unthemed window this plugin exists to avoid.
+        self.assertEqual(yazi.style(fg="", bold=True), "{ bold = true }")
+
+    def test_nothing_set_is_an_empty_table(self):
+        self.assertEqual(yazi.style(), "{}")
+
+    def test_the_order_is_fixed_so_two_runs_agree(self):
+        self.assertEqual(yazi.style(bold=True, fg="#fff", bg="#000"),
+                         '{ fg = "#fff", bg = "#000", bold = true }')
+        self.assertEqual(yazi.style(reversed=True, italic=True), "{ italic = true, reversed = true }")
+
+
+class FlavorCase(unittest.TestCase):
+    def setUp(self):
+        self.palette = yazi.parse_palette(PALETTE)
+        self.text = yazi.flavor(self.palette)
+        self.parsed = tomllib.loads(self.text)
+
+    def test_the_generated_flavor_is_valid_toml(self):
+        # The whole point of generating it: yazi refuses to start on a syntax error, so a flavor that is
+        # "almost" right is a file manager that does not open.
+        self.assertIsInstance(self.parsed, dict)
+
+    def test_it_starts_with_the_marker_that_says_where_it_came_from(self):
+        self.assertTrue(self.text.startswith(yazi.MARKER))
+
+    def test_it_uses_the_theme_s_own_colours(self):
+        self.assertEqual(self.parsed["mgr"]["cwd"]["fg"], "#ffcc00")
+        self.assertEqual(self.parsed["tabs"]["active"]["bg"], "#ffcc00")
+        self.assertEqual(self.parsed["tabs"]["active"]["fg"], "#000000")
+        self.assertEqual(self.parsed["mgr"]["border_style"]["fg"], "#3a3520")
+
+    def test_it_keeps_the_home_row_of_the_status_bar_legible(self):
+        # The mode indicator is the one line a user reads without looking: the theme's own background on
+        # its own accent, in every mode, rather than an inherited terminal default.
+        for key in ("normal_main", "select_main", "unset_main"):
+            style = self.parsed["mode"][key]
+            self.assertTrue(style["fg"] and style["bg"], f"{key} has no fg/bg")
+
+    def test_no_style_is_left_with_an_empty_colour(self):
+        for section, styles in self.parsed.items():
+            if not isinstance(styles, dict):
+                continue
+            for name, style in styles.items():
+                if isinstance(style, dict):
+                    for part in ("fg", "bg"):
+                        self.assertNotEqual(style.get(part), "",
+                                            f"[{section}] {name} writes an empty {part}")
+
+    def test_a_theme_with_only_an_accent_still_produces_a_usable_flavor(self):
+        # The fallback routes, which is what makes this work for any theme rather than for the one it was
+        # written against.
+        minimal = yazi.flavor({"accent": "#00ff00"})
+        parsed = tomllib.loads(minimal)
+        self.assertEqual(parsed["mgr"]["cwd"]["fg"], "#00ff00")
+        self.assertEqual(parsed["tabs"]["active"]["bg"], "#00ff00")
+        self.assertNotIn("", parsed["mgr"]["cwd"].values())
+
+    def test_a_theme_with_no_accent_at_all_still_produces_a_usable_flavor(self):
+        parsed = tomllib.loads(yazi.flavor({"foreground": "#eeeeee"}))
+        self.assertEqual(parsed["mgr"]["cwd"]["fg"], "#eeeeee")
+
+    def test_an_empty_palette_produces_the_documented_defaults(self):
+        parsed = tomllib.loads(yazi.flavor({}))
+        self.assertEqual(parsed["mgr"]["border_style"]["fg"], "#ffffff")
+        self.assertEqual(parsed["tabs"]["active"]["fg"], "#000000")
+
+    def test_the_filetype_rules_are_themed_too(self):
+        rules = self.parsed["filetype"]["rules"]
+        self.assertEqual(len(rules), 7)
+        self.assertEqual(rules[0]["mime"], "**/image/*")
+        self.assertTrue(all(rule.get("fg") for rule in rules))
+
+    def test_the_same_palette_always_produces_the_same_file(self):
+        # Determinism is what makes `write_if_changed` able to leave the file alone (and the theme hook
+        # able to run on every theme change without touching mtimes).
+        self.assertEqual(self.text, yazi.flavor(yazi.parse_palette(PALETTE)))
+
+    def test_the_preview_panel_and_the_which_menu_are_covered(self):
+        # Two surfaces a first version forgot, and both are visible immediately: the spotter's border and
+        # the key hint menu's candidate colour.
+        self.assertEqual(self.parsed["spot"]["border"]["fg"], "#ffcc00")
+        self.assertEqual(self.parsed["which"]["cand"]["fg"], "#ffcc00")
+        self.assertEqual(self.parsed["which"]["desc"]["fg"], "#ffd700")
+
+
+class SelectionSlotsCase(unittest.TestCase):
+    def test_a_dark_theme_fills_the_dark_slot(self):
+        self.assertEqual(yazi.selection_slots({"mode": "dark"}), ["dark"])
+
+    def test_a_light_theme_fills_the_light_slot(self):
+        self.assertEqual(yazi.selection_slots({"mode": "light"}), ["light"])
+
+    def test_a_theme_that_says_nothing_is_treated_as_dark(self):
+        # Yazi's default, and the mode Omarchy's own default themes are written for: guessing "light"
+        # for a palette that does not say would apply a light flavor to a dark terminal.
+        self.assertEqual(yazi.selection_slots({}), ["dark"])
+
+    def test_the_mode_is_read_without_regard_to_case_or_spacing(self):
+        self.assertEqual(yazi.selection_slots({"mode": " Light "}), ["light"])
+
+
+class SelectCase(unittest.TestCase):
+    """The one file that belongs to the user: every branch here is a promise about not clobbering it."""
+
+    def test_a_missing_file_gets_only_the_flavor_section(self):
+        text, action = yazi.select("", ["dark"])
+        self.assertEqual(action, "created")
+        self.assertEqual(text, '[flavor]\ndark = "omarchy"\n')
+
+    def test_a_user_file_without_a_flavor_section_gets_one_appended(self):
+        original = 'cwd = { fg = "#fff" }\n\n[mgr]\nshow_hidden = true\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "selected")
+        self.assertTrue(text.startswith(original.rstrip("\n")))
+        self.assertIn('[flavor]\ndark = "omarchy"', text)
+
+    def test_everything_outside_the_section_survives_byte_for_byte(self):
+        # The file is the user's; the only thing this plugin may change is the keys it owns. A rewrite
+        # that reordered or reformatted their own styles would be a bug even if it produced valid TOML.
+        original = ('# my theme\n[mgr]\ncwd = { fg = "#ff0" }\n\n[status]\nperm_sep = {}\n')
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "selected")
+        for line in original.splitlines():
+            self.assertIn(line, text)
+
+    def test_an_existing_flavor_section_is_edited_not_moved(self):
+        original = '[flavor]\ndark = ""\n\n[mgr]\ncwd = { fg = "#fff" }\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text, '[flavor]\ndark = "omarchy"\n\n[mgr]\ncwd = { fg = "#fff" }\n')
+
+    def test_a_section_already_naming_our_flavor_is_left_untouched(self):
+        original = '[flavor]\ndark = "omarchy"\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "already")
+        self.assertEqual(text, original, "an idempotent hook must not rewrite the user's file")
+
+    def test_a_missing_key_is_added_next_to_the_others(self):
+        original = '[flavor]\nlight = "something"\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertIn('light = "something"', text)
+        self.assertIn('dark = "omarchy"', text)
+
+    def test_a_foreign_flavor_is_reported_rather_than_replaced(self):
+        # A user who chose another flavor made a decision; overwriting it silently is the behaviour this
+        # branch exists to prevent.
+        original = '[flavor]\ndark = "catppuccin-mocha"\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "foreign:catppuccin-mocha")
+        self.assertEqual(text, original)
+
+    def test_force_is_the_only_way_past_a_foreign_flavor(self):
+        original = '[flavor]\ndark = "catppuccin-mocha"\n'
+        text, action = yazi.select(original, ["dark"], force=True)
+        self.assertEqual(action, "updated")
+        self.assertEqual(text, '[flavor]\ndark = "omarchy"\n')
+
+    def test_an_empty_selection_is_not_a_choice(self):
+        # `dark = ""` is what the shipped preset looks like: nobody chose anything, so it is ours to fill.
+        text, action = yazi.select('[flavor]\ndark = ""\n', ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertIn('dark = "omarchy"', text)
+
+    def test_a_later_section_is_not_touched_by_the_edit(self):
+        original = '[mgr]\ncwd = {}\n\n[flavor]\ndark = ""\n\n[status]\nperm_sep = {}\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text,
+                         '[mgr]\ncwd = {}\n\n[flavor]\ndark = "omarchy"\n\n[status]\nperm_sep = {}\n')
+
+    def test_the_light_slot_is_written_when_the_theme_is_light(self):
+        text, _action = yazi.select("", ["light"])
+        self.assertEqual(text, '[flavor]\nlight = "omarchy"\n')
+
+    def test_a_file_without_a_trailing_newline_still_gains_one(self):
+        text, action = yazi.select("[mgr]\ncwd = {}", ["dark"])
+        self.assertEqual(action, "selected")
+        self.assertTrue(text.endswith("\n"))
+
+
+class ExitCodeCase(unittest.TestCase):
+    def test_the_exit_codes_are_the_documented_contract(self):
+        # Pinned literally: the installer, the hook and the tests all read these, and a plugin whose
+        # "refused" was indistinguishable from "succeeded" would be a plugin that lies about what it did.
+        # (Comparing against the constants alone cannot see a changed constant — it moves both sides.)
+        self.assertEqual((yazi.EXIT_OK, yazi.EXIT_USAGE, yazi.EXIT_ENVIRONMENT, yazi.EXIT_REFUSED),
+                         (0, 2, 3, 4))
+
+
+class SectionCase(unittest.TestCase):
+    """What counts as a TOML section header, which decides where an edit stops."""
+
+    def test_a_header_is_a_header(self):
+        self.assertTrue(yazi.SECTION.match("[flavor]"))
+        self.assertTrue(yazi.SECTION.match("[mgr]"))
+
+    def test_a_comment_that_mentions_a_section_is_not_one(self):
+        # A real theme file has comments; reading one as a header would end the section early and leave the
+        # keys it was supposed to hold outside it.
+        self.assertIsNone(yazi.SECTION.match("# [flavor]"))
+        self.assertIsNone(yazi.SECTION.match("# see [mgr]"))
+
+    def test_a_line_that_only_ends_with_a_bracket_is_not_one_either(self):
+        # A multi-line array's closing `]`, which is exactly what a theme file with a rule list contains.
+        self.assertIsNone(yazi.SECTION.match("]"))
+        self.assertIsNone(yazi.SECTION.match("{ name = \"x\" },"))
+
+    def test_a_value_that_contains_brackets_is_not_one(self):
+        self.assertIsNone(yazi.SECTION.match('rules = [ "a", "b" ]'))
+
+    def test_a_comment_inside_the_section_does_not_end_it(self):
+        # The end-to-end consequence of the rule above: everything up to the next real header is ours to look
+        # at, so a comment between the header and our key stays where the user put it.
+        original = '[flavor]\n# [flavor] picks the flavor\nlight = ""\n\n[mgr]\ncwd = {}\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text, '[flavor]\n# [flavor] picks the flavor\nlight = ""\ndark = "omarchy"\n\n'
+                               '[mgr]\ncwd = {}\n')
+
+
+class WriteIfChangedCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="omarchy-yazi-unit-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+
+    def test_a_new_file_is_written(self):
+        path = self.dir / "deep" / "flavor.toml"
+        self.assertTrue(yazi.write_if_changed(path, "x = 1\n"))
+        self.assertEqual(path.read_text(), "x = 1\n")
+
+    def test_an_identical_file_is_not_touched(self):
+        path = self.dir / "flavor.toml"
+        path.write_text("x = 1\n")
+        before = path.stat().st_mtime_ns
+        self.assertFalse(yazi.write_if_changed(path, "x = 1\n"))
+        self.assertEqual(path.stat().st_mtime_ns, before,
+                         "a theme hook that rewrote an unchanged file would touch it on every theme set")
+
+    def test_a_different_file_is_replaced(self):
+        path = self.dir / "flavor.toml"
+        path.write_text("x = 1\n")
+        self.assertTrue(yazi.write_if_changed(path, "x = 2\n"))
+        self.assertEqual(path.read_text(), "x = 2\n")
+
+
+class PathCase(unittest.TestCase):
+    def test_the_paths_follow_the_xdg_variables(self):
+        # A test (or a user) pinning either variable must never have this write into the real home.
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/tmp/cfg", "XDG_STATE_HOME": "/tmp/st"}):
+            self.assertEqual(yazi.config_home(), pathlib.Path("/tmp/cfg"))
+            self.assertEqual(yazi.state_home(), pathlib.Path("/tmp/st"))
+            self.assertEqual(yazi.flavor_path(), pathlib.Path("/tmp/cfg/yazi/flavors/omarchy.yazi/"
+                                                              "flavor.toml"))
+            self.assertEqual(yazi.theme_path(), pathlib.Path("/tmp/cfg/yazi/theme.toml"))
+            self.assertEqual(yazi.palette_path(),
+                             pathlib.Path("/tmp/st/omarchy/current/theme/colors.toml"))
+            self.assertEqual(yazi.hypr_fragment(), pathlib.Path("/tmp/cfg/hypr/yazi-bindings.lua"))
+
+    def test_the_theme_name_comes_from_the_link_omarchy_maintains(self):
+        dir = pathlib.Path(tempfile.mkdtemp(prefix="omarchy-yazi-theme-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(dir, ignore_errors=True))
+        (dir / "themes" / "yellow-on-black").mkdir(parents=True)
+        (dir / "omarchy" / "current").mkdir(parents=True)
+        (dir / "omarchy" / "current" / "theme").symlink_to(dir / "themes" / "yellow-on-black")
+        self.assertEqual(yazi.theme_name(dir), "yellow-on-black")
+
+    def test_no_theme_applied_answers_nothing_rather_than_raising(self):
+        dir = pathlib.Path(tempfile.mkdtemp(prefix="omarchy-yazi-theme-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(dir, ignore_errors=True))
+        self.assertEqual(yazi.theme_name(dir), "")
+
+    def test_a_dangling_theme_link_answers_nothing_too(self):
+        # A theme that was deleted while it was applied: `status` still has to report, not traceback.
+        dir = pathlib.Path(tempfile.mkdtemp(prefix="omarchy-yazi-theme-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(dir, ignore_errors=True))
+        (dir / "omarchy" / "current").mkdir(parents=True)
+        (dir / "omarchy" / "current" / "theme").symlink_to(dir / "themes" / "gone")
+        self.assertEqual(yazi.theme_name(dir), "gone")
+
+
+if __name__ == "__main__":
+    unittest.main()

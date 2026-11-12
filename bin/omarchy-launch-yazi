@@ -1,0 +1,33 @@
+#!/bin/bash
+
+# omarchy-yazi: open yazi in the default terminal.
+#
+# This is the target Omarchy's `{ omarchy = "yazi" }` binding resolves to (the helper builds
+# `omarchy-launch-<value>`), and it is deliberately the same idea as the launcher Omarchy ships for its
+# preinstalled file manager — with one difference that matters: `xdg-terminal-exec` is what runs a
+# `Terminal=true` desktop entry, so a keybinding and a folder opened from an application start yazi the
+# same way, with the same app-id, and Omarchy's own terminal preference list decides which terminal that
+# is (`foot` on this machine). A hand-rolled `foot -e yazi` would have been a second answer to a
+# question the desktop already answers.
+#
+#   omarchy-launch-yazi          open yazi where a file manager belongs: the home directory
+#   omarchy-launch-yazi --cwd    open it where the focused terminal stands (Omarchy's `nautilus-cwd`,
+#                                which is what `SUPER + ALT + SHIFT + F` is for)
+#
+# The app-id `org.omarchy.*` is what makes Omarchy treat the window as a first-class app (floating rules,
+# its own icon, the bar's window list), so it is spelled out rather than derived from the binary name.
+set -euo pipefail
+
+APP_ID="org.omarchy.yazi"
+
+if [[ ${1:-} == --cwd ]]; then
+  # `omarchy-cmd-terminal-cwd` is Omarchy's own answer to "where is the active terminal", and it is
+  # absent on a bare Hyprland box: that is not an error, it just means the home directory.
+  dir="$HOME"
+  if command -v omarchy-cmd-terminal-cwd >/dev/null 2>&1; then
+    dir="$(omarchy-cmd-terminal-cwd)"
+  fi
+  exec setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" --title="Yazi" --dir="$dir" -- yazi
+fi
+
+exec setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" --title="Yazi" --dir="$HOME" -- yazi

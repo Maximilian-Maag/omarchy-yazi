@@ -1,0 +1,41 @@
+{
+  "checker": 3,
+  "plugin": true,
+  "shell_style": true,
+  "shebang": "bash",
+  "ignore": [],
+  "allow": {
+    "symlinks": {},
+    "artifacts": {},
+    "secrets": {},
+    "abs_path": {}
+  },
+  "tests": {
+    "kinds": [
+      "unit",
+      "regression",
+      "integration",
+      "e2e",
+      "shell"
+    ],
+    "integration_applicable": true,
+    "files": {
+      "unit": "tests/test_unit_*.py",
+      "regression": "tests/test_regression_*.py",
+      "integration": "tests/test_integration_*.py",
+      "e2e": "tests/e2e/test_*.sh",
+      "shell": "tests/shell/test_*.sh"
+    },
+    "runner": "tools/run_tests.sh",
+    "mutator": "tools/mutator.py",
+    "mutation_config": "tests/mutation.json",
+    "ci": ".github/workflows/test.yml",
+    "note": "unit (the palette -> flavor mapping, pure), regression (the files this plugin must never clobber and the version strings it must keep in step), integration (the CLI over a throwaway XDG tree), shell (the installer contract, in a throwaway HOME) and e2e (the launcher and the mime default over stubs) plus mutation testing; see tools/run_tests.sh",
+    "min_kill_rate": 0.8,
+    "source_globs": [
+      "bin/*",
+      "hooks/*",
+      "install.sh"
+    ]
+  }
+}
