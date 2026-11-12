@@ -69,7 +69,7 @@ uninstall() {
     say "took the require line back out of $HYPR_MAIN"
   fi
 
-  if command -v omarchy >/dev/null 2>&1 && [[ -f $CONFIG_DIR/omarchy/hooks/theme-set.d/yazi-theme-set ]]; then
+  if command -v omarchy >/dev/null && [[ -f $CONFIG_DIR/omarchy/hooks/theme-set.d/yazi-theme-set ]]; then
     rm -f "$CONFIG_DIR/omarchy/hooks/theme-set.d/yazi-theme-set"
     say "removed the theme-set hook"
   fi

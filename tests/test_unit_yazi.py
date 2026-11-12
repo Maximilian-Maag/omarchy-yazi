@@ -11,6 +11,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -141,6 +142,33 @@ class FlavorCase(unittest.TestCase):
                     for part in ("fg", "bg"):
                         self.assertNotEqual(style.get(part), "",
                                             f"[{section}] {name} writes an empty {part}")
+
+    def test_the_styles_that_have_to_stand_out_are_bold(self):
+        # A flavour that sets the right colours but no emphasis still looks flat: the cursor line, the tab
+        # label and the mode indicator are the three things a user finds without reading, and every one of
+        # them is bold in the shipped flavors too.
+        for section, key in (("mgr", "cwd"), ("tabs", "active"), ("mode", "normal_main"),
+                             ("mode", "select_main"), ("mode", "unset_main"), ("which", "cand"),
+                             ("confirm", "btn_yes"), ("help", "hovered")):
+            self.assertTrue(self.parsed[section][key].get("bold"),
+                            f"[{section}] {key} lost its emphasis")
+
+    def test_the_styles_that_must_not_be_bold_are_not(self):
+        # The other direction, so "make everything bold" cannot pass: a border and the file list stay quiet.
+        for section, key in (("mgr", "border_style"), ("status", "perm_type"), ("which", "desc"),
+                             ("cmp", "border")):
+            self.assertIsNone(self.parsed[section][key].get("bold"),
+                              f"[{section}] {key} gained emphasis it should not have")
+
+    def test_the_italic_hint_and_the_underlined_find_match_keep_their_style(self):
+        self.assertTrue(self.parsed["input"]["hint"].get("italic"))
+        self.assertTrue(self.parsed["mgr"]["find_keyword"].get("bold"))
+
+    def test_the_separator_is_a_visible_glyph_rather_than_a_stray_character(self):
+        # The generated file is UTF-8 TOML; a mangled separator is the one cosmetic bug a theme change would
+        # make obvious and no colour test would catch.
+        self.assertEqual(self.parsed["which"]["separator"], "  \u25b8  ")
+        self.assertEqual(self.parsed["mgr"]["border_symbol"], "\u2502")
 
     def test_a_theme_with_only_an_accent_still_produces_a_usable_flavor(self):
         # The fallback routes, which is what makes this work for any theme rather than for the one it was
@@ -275,6 +303,70 @@ class SelectCase(unittest.TestCase):
         self.assertTrue(text.endswith("\n"))
 
 
+class FlavorStateCase(unittest.TestCase):
+    """`flavor_state`: the three answers about the generated file that can be wrong, not just missing."""
+
+    def setUp(self):
+        self.palette = {"mode": "dark", "accent": "#ffcc00"}
+
+    def test_a_file_this_plugin_wrote_is_recognised_as_ours(self):
+        state = yazi.flavor_state(self.palette, yazi.flavor(self.palette), 'dark = "omarchy"\n')
+        self.assertTrue(state["flavor_generated_by_us"])
+
+    def test_a_flavor_from_somewhere_else_is_not_claimed_as_ours(self):
+        state = yazi.flavor_state(self.palette, '[mgr]\ncwd = { fg = "#ff0000" }\n', "")
+        self.assertFalse(state["flavor_generated_by_us"])
+
+    def test_a_flavor_that_matches_the_applied_theme_is_current(self):
+        state = yazi.flavor_state(self.palette, yazi.flavor(self.palette), 'dark = "omarchy"\n')
+        self.assertTrue(state["flavor_current"])
+
+    def test_a_flavor_from_an_earlier_theme_is_stale(self):
+        # Non-empty but different: this is the case an `and` turning into an `or` would get wrong, because
+        # "there is a file" would then be enough to call it current.
+        state = yazi.flavor_state(self.palette, "# some other flavor\n", 'dark = "omarchy"\n')
+        self.assertFalse(state["flavor_current"])
+
+    def test_with_no_applied_theme_nothing_is_current(self):
+        state = yazi.flavor_state({}, yazi.flavor(self.palette), 'dark = "omarchy"\n')
+        self.assertFalse(state["flavor_current"],
+                         "a file cannot be current against a theme that is not there")
+
+    def test_a_missing_file_is_not_current(self):
+        state = yazi.flavor_state(self.palette, "", "")
+        self.assertFalse(state["flavor_current"])
+
+    def test_the_selection_follows_the_theme_s_own_mode(self):
+        self.assertTrue(yazi.flavor_state(self.palette, "x", 'dark = "omarchy"\n')["flavor_selected"])
+        light = dict(self.palette, mode="light")
+        self.assertFalse(yazi.flavor_state(light, "x", 'dark = "omarchy"\n')["flavor_selected"])
+        self.assertTrue(yazi.flavor_state(light, "x", 'light = "omarchy"\n')["flavor_selected"])
+
+    def test_a_file_that_selects_a_different_flavor_is_not_ours_to_claim(self):
+        state = yazi.flavor_state(self.palette, "x", 'dark = "catppuccin-mocha"\n')
+        self.assertFalse(state["flavor_selected"])
+
+    def test_a_file_that_selects_nothing_is_not_ours_either(self):
+        self.assertFalse(yazi.flavor_state(self.palette, "x", '[mgr]\ncwd = {}\n')["flavor_selected"])
+
+
+class LineValueCase(unittest.TestCase):
+    def test_a_value_is_read_with_its_quotes_taken_off(self):
+        self.assertEqual(yazi.line_value('dark = "omarchy"\n', "dark"), "omarchy")
+        self.assertEqual(yazi.line_value("dark = 'omarchy'\n", "dark"), "omarchy")
+        self.assertEqual(yazi.line_value("dark = omarchy\n", "dark"), "omarchy")
+
+    def test_a_key_that_is_not_there_answers_nothing(self):
+        self.assertIsNone(yazi.line_value('light = "omarchy"\n', "dark"))
+
+    def test_a_commented_out_key_is_not_a_key(self):
+        self.assertIsNone(yazi.line_value('# dark = "omarchy"\n', "dark"))
+
+    def test_the_last_line_wins_when_a_key_is_repeated(self):
+        # Same as a TOML parser: the later assignment is the one in effect, so that is the one to report.
+        self.assertEqual(yazi.line_value('dark = "a"\ndark = "omarchy"\n', "dark"), "omarchy")
+
+
 class ExitCodeCase(unittest.TestCase):
     def test_the_exit_codes_are_the_documented_contract(self):
         # Pinned literally: the installer, the hook and the tests all read these, and a plugin whose
@@ -282,6 +374,57 @@ class ExitCodeCase(unittest.TestCase):
         # (Comparing against the constants alone cannot see a changed constant — it moves both sides.)
         self.assertEqual((yazi.EXIT_OK, yazi.EXIT_USAGE, yazi.EXIT_ENVIRONMENT, yazi.EXIT_REFUSED),
                          (0, 2, 3, 4))
+
+
+class DesktopAnswerCase(unittest.TestCase):
+    """The two questions this CLI asks the desktop, and the exact argv and flags it asks them with."""
+
+    def setUp(self):
+        self.calls = []
+        self.stdout = {"yazi": "Yazi\n    Version: 26.9.1 (Arch Linux 2026-09-04)\n",
+                       "xdg-mime": "yazi.desktop\n"}
+
+        def fake_run(argv, **kwargs):
+            self.calls.append((list(argv), kwargs))
+            return mock.Mock(stdout=self.stdout.get(argv[0], ""))
+
+        patcher = mock.patch("subprocess.run", fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        which = mock.patch("shutil.which", lambda name: f"/usr/bin/{name}")
+        which.start()
+        self.addCleanup(which.stop)
+
+    def test_the_version_is_asked_for_with_the_flags_that_make_the_answer_readable(self):
+        # `capture_output` and `text` are not decoration: without them `stdout` is None or bytes, every read
+        # here answers "" and `status` would claim yazi is not installed while it is.
+        self.assertEqual(yazi.yazi_version(), "26.9.1")
+        argv, kwargs = self.calls[0]
+        self.assertEqual(argv, ["yazi", "--version"])
+        self.assertTrue(kwargs["capture_output"])
+        self.assertTrue(kwargs["text"])
+
+    def test_the_folder_handler_is_asked_about_the_directory_mime_type(self):
+        self.assertEqual(yazi.directory_handler(), "yazi.desktop")
+        argv, kwargs = self.calls[0]
+        self.assertEqual(argv, ["xdg-mime", "query", "default", "inode/directory"])
+        self.assertTrue(kwargs["capture_output"])
+        self.assertTrue(kwargs["text"])
+
+    def test_yazi_that_is_not_installed_is_answered_without_running_it(self):
+        with mock.patch("shutil.which", lambda _name: ""):
+            self.assertEqual(yazi.yazi_version(), "")
+
+    def test_a_desktop_that_cannot_be_asked_answers_nothing_rather_than_raising(self):
+        with mock.patch("subprocess.run", side_effect=OSError("no such command")):
+            self.assertEqual(yazi.yazi_version(), "")
+            self.assertEqual(yazi.directory_handler(), "")
+
+    def test_a_version_line_that_is_not_there_answers_nothing(self):
+        # A yazi that prints something else (a wrapper, a future version format) must not produce a version
+        # string invented out of whatever follows the word "Version".
+        self.stdout["yazi"] = "yazi, version something else\n"
+        self.assertEqual(yazi.yazi_version(), "")
 
 
 class SectionCase(unittest.TestCase):
@@ -338,6 +481,14 @@ class WriteIfChangedCase(unittest.TestCase):
         path.write_text("x = 1\n")
         self.assertTrue(yazi.write_if_changed(path, "x = 2\n"))
         self.assertEqual(path.read_text(), "x = 2\n")
+
+    def test_the_directories_it_needs_are_created_on_the_way(self):
+        # The real path is `…/yazi/flavors/omarchy.yazi/flavor.toml` — two levels that do not exist on a
+        # fresh account. A write that only handled a flat directory would leave the user unthemed and say
+        # nothing about why.
+        path = self.dir / "yazi" / "flavors" / "omarchy.yazi" / "flavor.toml"
+        self.assertTrue(yazi.write_if_changed(path, "x = 1\n"))
+        self.assertEqual(path.read_text(), "x = 1\n")
 
 
 class PathCase(unittest.TestCase):

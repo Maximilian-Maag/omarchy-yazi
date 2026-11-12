@@ -52,6 +52,13 @@
       "tests": [
         "bash",
         "tests/shell/test_install.sh"
+      ],
+      "equivalent": [
+        {
+          "line": 67,
+          "kind": "or->and",
+          "reason": "`grep -vxF \"$REQUIRE_LINE\" \"$HYPR_MAIN\" > \"$kept\" || true` against the same line with `&& true`: the operators differ only in the exit status of the AND-OR list (0 versus grep's 1), and nothing reads that status — the next command is the `mv`, and under POSIX `set -e` a command that fails as a non-final element of an AND-OR list is exempt, so grep returning 1 for \"no lines selected\" does not end the uninstall either way. Measured by applying the mutant and running this target's tests: identical output, byte for byte (49 lines), both exits 0 — including the test written for this line, \"a config holding nothing but our line is cleaned up too\". What that test does catch is the line losing its `|| true` altogether (a bare `grep` failing under `set -e` aborts before the `mv`, leaving the require line in the user's config), which is the behaviour the line exists for: the operator swap is the only part of it that is unobservable."
+        }
       ]
     }
   ],

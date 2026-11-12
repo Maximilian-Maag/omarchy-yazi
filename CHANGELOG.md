@@ -49,3 +49,11 @@ All notable changes to omarchy-yazi are documented here.
   (`omarchy pkg add yazi`) rather than reaching for root on the user's behalf.
 - Yazi's config files other than the flavor and the `[flavor]` selection are never touched — not
   `yazi.toml`, not `keymap.toml`. That is a test, not a promise: the CLI is scanned for ever naming them.
+- **Mutation-measured, four targets, all at 1.00** (`bin/omarchy-yazi`, `bin/omarchy-launch-yazi`,
+  `hooks/yazi-theme-set`, `install.sh`), against a floor of 0.80. One mutant is recorded as unobservable
+  rather than killed — the `|| true` that takes the require line back out of the user's `hyprland.lua` —
+  with the measurement and the POSIX reason in `tests/mutation.json`; the `|| true` itself is pinned by a
+  test, since without it the uninstall would abort before the rewrite on a config holding nothing else.
+  Two things the engine cannot see are documented instead of excused: `bin/bindings.lua` (no Lua engine;
+  pinned by the regression and installer tests) and the pieces of both suites that live outside the unit
+  file each target commands.

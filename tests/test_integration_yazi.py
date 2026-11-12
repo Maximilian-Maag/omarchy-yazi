@@ -253,6 +253,18 @@ class StatusCommandCase(SessionCase):
         self.assertIn("not generated yet", human)
         self.assertIn("omarchy-yazi theme", human)
 
+    def test_with_no_applied_theme_nothing_is_claimed_to_be_current(self):
+        # The one thing `flavor_current` cannot know without a palette: there is nothing to compare the
+        # generated file against, so "current" would be a claim about a theme that is not there.
+        self.theme_argv()
+        (self.theme / "colors.toml").unlink()
+        code, out, _err = run("status", "--json")
+        self.assertEqual(code, yazi.EXIT_OK)
+        payload = json.loads(out)
+        self.assertTrue(payload["flavor_present"], "the file is still there")
+        self.assertFalse(payload["palette_present"])
+        self.assertFalse(payload["flavor_current"], "and it cannot be called current")
+
     def test_a_flavor_we_did_not_write_is_reported_rather_than_claimed(self):
         flavor = self.config / "yazi/flavors/omarchy.yazi/flavor.toml"
         flavor.parent.mkdir(parents=True)

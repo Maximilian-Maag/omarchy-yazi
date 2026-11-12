@@ -153,6 +153,14 @@ check "and it is a link now" "yes" "$([[ -L $BIN/omarchy-yazi ]] && echo yes || 
 check "the checkout's own CLI is untouched by this test" "#!/usr/bin/env python3" \
       "$(head -1 "$REPO/bin/omarchy-yazi")"
 
+# A *symlink* that points somewhere else is replaced too: it is a link, but not ours. (This is the branch
+# that distinguishes "is a link" from "is a link to us" — with the second half of that test inverted, a link
+# to somebody else's copy would be reported as already installed and left pointing at it.)
+ln -sfn /bin/true "$BIN/omarchy-yazi"
+run_install >/dev/null 2>&1
+check "a link to something else is repointed at ours" "$REPO/bin/omarchy-yazi" \
+      "$(readlink -f "$BIN/omarchy-yazi")"
+
 # The desktop's own commands must not chatter into the installer's report: `hyprctl reload` is redirected,
 # and a stub that writes to stderr proves it.
 cat > "$FAKEBIN/hyprctl" <<STUB
@@ -164,6 +172,8 @@ STUB
 chmod +x "$FAKEBIN/hyprctl"
 out="$(run_install 2>&1)"
 check_absent "the desktop's stderr does not leak into the install report" "something alarming" "$out"
+check_absent "a successful install does not warn about the flavor it just generated" \
+      "could not generate the flavor yet" "$out"
 
 # …and when the reload fails, that IS said, because the binding will not exist until it is run.
 cat > "$FAKEBIN/hyprctl" <<STUB
@@ -239,6 +249,23 @@ ln -sfn /bin/true "$BIN/omarchy-yazi"
 out="$(run_install --uninstall 2>&1)"
 check "a foreign link is left alone" "/bin/true" "$(readlink "$BIN/omarchy-yazi")"
 check_contains "and the refusal is reported" "left alone" "$out"
+
+# A config whose only line is our require line: `grep -v` selects nothing, exits 1, and the uninstall has to
+# keep going — the `|| true` on that line is load-bearing, not decoration, or the file would be left with the
+# line in it (and `mv` never reached).
+printf 'require("hypr.yazi-bindings")\n' > "$CFG/hypr/hyprland.lua"
+out="$(run_install --uninstall 2>&1)"; code=$?
+check "a config holding nothing but our line is cleaned up too" "0" "$code"
+check "and the line is gone from it" "0" "$(grep -c 'yazi-bindings' "$CFG/hypr/hyprland.lua")"
+
+# No theme.toml at all: the uninstall reads it to report the flavor selection, and a missing file must not put
+# the desktop's error on the user's screen. (`grep` complaining about a file that is not there is exactly the
+# noise this suppresses.)
+rm -f "$CFG/yazi/theme.toml"
+out="$(run_install --uninstall 2>&1)"; code=$?
+check "uninstalling with no theme.toml still succeeds" "0" "$code"
+check_absent "and no complaint about a file that does not exist leaks out" "No such file" "$out"
+check_absent "and it does not claim a selection it cannot read" "still selects the flavor" "$out"
 rm -f "$BIN/omarchy-yazi"
 
 printf 'installer contract: %d passed, %d failed\n' "$pass" "$fail"

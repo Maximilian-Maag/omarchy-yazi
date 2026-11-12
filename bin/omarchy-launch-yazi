@@ -24,7 +24,9 @@ if [[ ${1:-} == --cwd ]]; then
   # `omarchy-cmd-terminal-cwd` is Omarchy's own answer to "where is the active terminal", and it is
   # absent on a bare Hyprland box: that is not an error, it just means the home directory.
   dir="$HOME"
-  if command -v omarchy-cmd-terminal-cwd >/dev/null 2>&1; then
+  # `command -v` answers on stdout only, so nothing here needs its stderr redirected (and a redirection to
+  # a descriptor nobody opened is the kind of thing that looks like a guard while guarding nothing).
+  if command -v omarchy-cmd-terminal-cwd >/dev/null; then
     dir="$(omarchy-cmd-terminal-cwd)"
   fi
   exec setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" --title="Yazi" --dir="$dir" -- yazi

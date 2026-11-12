@@ -66,9 +66,10 @@ check "an empty theme argument is not an error either" "0" "$code"
 check "and nothing is run" "" "$(cat "$LOG")"
 
 : > "$LOG"
-HOME="$EMPTY_HOME" OMARCHY_YAZI_DIR="$TMP/nowhere" bash "$HOOK" "Yellow on Black"; code=$?
+out="$(HOME="$EMPTY_HOME" OMARCHY_YAZI_DIR="$TMP/nowhere" bash "$HOOK" "Yellow on Black" 2>&1)"; code=$?
 check "a plugin that is not there is not an error" "0" "$code"
 check "and nothing is run" "" "$(cat "$LOG")"
+check "and nothing is attempted either — no complaint about a missing binary" "" "$out"
 
 : > "$LOG"
 FAKE_CLI_EXIT=4 HOME="$EMPTY_HOME" OMARCHY_YAZI_DIR="$PLUGIN" bash "$HOOK" "Yellow on Black"; code=$?
