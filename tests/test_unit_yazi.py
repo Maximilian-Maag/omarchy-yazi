@@ -375,6 +375,22 @@ class SelectCase(unittest.TestCase):
         self.assertTrue(text.startswith("\ufeff"), "the byte-order mark survives the edit")
         self.assertIn('dark = "omarchy"', text)
 
+    def test_a_crlf_file_keeps_its_line_endings(self):
+        # Everything outside `[flavor]` must survive verbatim; rewriting a CRLF file as LF would change
+        # every line of the user's own file, not just the keys this plugin owns.
+        original = '[flavor]\r\ndark = ""\r\n\r\n[mgr]\r\ncwd = {}\r\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text, '[flavor]\r\ndark = "omarchy"\r\n\r\n[mgr]\r\ncwd = {}\r\n')
+        self.assertEqual(text.count("\n"), text.count("\r\n"), "no bare LF is introduced")
+
+    def test_appending_to_a_crlf_file_keeps_crlf(self):
+        original = "[mgr]\r\ncwd = {}\r\n"
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "selected")
+        self.assertEqual(text, '[mgr]\r\ncwd = {}\r\n\r\n[flavor]\r\ndark = "omarchy"\r\n')
+        self.assertEqual(text.count("\n"), text.count("\r\n"), "no bare LF is introduced")
+
 
 class FlavorStateCase(unittest.TestCase):
     """`flavor_state`: the three answers about the generated file that can be wrong, not just missing."""

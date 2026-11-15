@@ -441,6 +441,7 @@ def select(text: str, slots: list[str], name: str = FLAVOR_NAME,
     own style overrides included (yazi lets `theme.toml` win over a flavor, which is exactly why ours
     only ever contributes this one section).
     """
+    eol = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
     start, end = section_span(lines)
     ours = {slot: f'{slot} = "{name}"' for slot in slots}
@@ -448,8 +449,8 @@ def select(text: str, slots: list[str], name: str = FLAVOR_NAME,
     if start is None:
         if not text.strip():
             return "\n".join([FLAVOR_SECTION, *ours.values()]) + "\n", "created"
-        body = text.rstrip("\n")
-        return f"{body}\n\n{FLAVOR_SECTION}\n" + "\n".join(ours.values()) + "\n", "selected"
+        body = text.rstrip("\r\n")
+        return f"{body}{eol}{eol}{FLAVOR_SECTION}{eol}" + eol.join(ours.values()) + eol, "selected"
 
     section = lines[start + 1:end]
     present: dict[str, str] = {}
@@ -485,7 +486,7 @@ def select(text: str, slots: list[str], name: str = FLAVOR_NAME,
                 insert_at -= 1
             kept.insert(insert_at, rendered)
     new_lines = lines[:start + 1] + kept + lines[end:]
-    return "\n".join(new_lines) + "\n", "updated"
+    return eol.join(new_lines) + eol, "updated"
 
 
 def write_if_changed(path: pathlib.Path, text: str) -> bool:
