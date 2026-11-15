@@ -391,6 +391,23 @@ class SelectCase(unittest.TestCase):
         self.assertEqual(text, '[mgr]\r\ncwd = {}\r\n\r\n[flavor]\r\ndark = "omarchy"\r\n')
         self.assertEqual(text.count("\n"), text.count("\r\n"), "no bare LF is introduced")
 
+    def test_a_duplicated_flavor_header_reads_the_last_table(self):
+        # Two `[flavor]` headers: `select`/`selected_flavor` and `line_value` must agree on which table is
+        # in effect — a TOML parser (and `line_value`, which keeps the last assignment) acts on the last, so
+        # reading the first would report 'already'/'foreign' for a file whose real selection differs.
+        original = '[flavor]\ndark = "omarchy"\n[flavor]\ndark = "catppuccin-mocha"\n'
+        self.assertEqual(yazi.selected_flavor(original, ["dark"]), ["catppuccin-mocha"])
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "foreign:catppuccin-mocha")
+        self.assertEqual(text, original)
+
+    def test_a_duplicated_header_does_not_report_already_from_the_first_table(self):
+        # The first table names our flavor, the last is empty: the file does NOT select us, so reporting
+        # 'already' from the first table would leave yazi unthemed while claiming success.
+        original = '[flavor]\ndark = "omarchy"\n[flavor]\ndark = ""\n'
+        _text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+
 
 class FlavorStateCase(unittest.TestCase):
     """`flavor_state`: the three answers about the generated file that can be wrong, not just missing."""
@@ -462,6 +479,10 @@ class SelectedFlavorCase(unittest.TestCase):
     def test_a_byte_order_mark_section_is_still_the_selection(self):
         self.assertEqual(yazi.selected_flavor("\ufeff[flavor]\ndark = \"omarchy\"\n", ["dark"]),
                          ["omarchy"])
+
+    def test_a_duplicated_flavor_header_uses_the_last_table(self):
+        text = '[flavor]\ndark = "omarchy"\n[flavor]\ndark = "other"\n'
+        self.assertEqual(yazi.selected_flavor(text, ["dark"]), ["other"])
 
     def test_no_section_selects_nothing(self):
         self.assertEqual(yazi.selected_flavor('cwd = {}\n', ["dark"]), [""])

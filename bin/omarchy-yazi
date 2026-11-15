@@ -391,18 +391,24 @@ def line_value(text: str, key: str) -> str | None:
 
 
 def section_span(lines: list[str]) -> tuple[int | None, int]:
-    """Where the `[flavor]` section sits: `(header index or None, index of the next header)`."""
+    """Where the `[flavor]` section sits: `(header index or None, index of the next header)`.
+
+    The **last** `[flavor]` header is the section. A file may carry two of them, and a TOML parser — and
+    `line_value` below, which keeps the last assignment — acts on the last table; using the first header
+    here would make `select`/`selected_flavor` read a table the file does not actually select.
+    """
     start = None
-    end = len(lines)
     for index, line in enumerate(lines):
         match = section_match(line)
-        if match:
-            if start is None:
-                if match.group(1) == FLAVOR_SECTION:
-                    start = index
-            else:
-                end = index
-                break
+        if match and match.group(1) == FLAVOR_SECTION:
+            start = index
+    if start is None:
+        return None, len(lines)
+    end = len(lines)
+    for index, line in enumerate(lines):
+        if index > start and section_match(line):
+            end = index
+            break
     return start, end
 
 
