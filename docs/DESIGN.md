@@ -44,6 +44,75 @@ handling), and "which application opens a folder" is a per-user setting — remo
 for the user, not for an installer. `status` names whichever application currently answers, so the state is
 never a guess.
 
+## Asking the bus instead of the mime default
+
+Two different questions reach a file manager, and the mime type only answers one of them:
+
+- *Open this folder* — `xdg-open <dir>`, a desktop entry, a portal's `OpenDirectory` … resolved through
+  `inode/directory`, which is link 1 above.
+- *Show this file* — a browser's "Show in folder", a download manager's reveal, an IDE's "reveal in file
+  manager". These do **not** use the mime type. They call `org.freedesktop.FileManager1.ShowItems(uris,
+  startup_id)` on the session bus and expect whoever owns that name to answer. On Omarchy the owner is
+  Nautilus, whose activation file ships in `/usr/share/dbus-1/services`.
+
+So a fourth piece: `bin/omarchy-yazi-filemanager1`, a service that owns the name and answers those three
+methods, plus **two** ways of getting it started:
+
+- `~/.config/systemd/user/omarchy-yazi-filemanager1.service` — a user unit, enabled at install, so the name
+  is owned from the session start. This is the one that answers in practice, and the reason is a property of
+  this desktop's bus: it is **dbus-broker**, which builds its activation units when it *starts*. A
+  `.service` file that appears afterwards is read — the bus even logs the `/usr/share` one as the duplicate
+  it ignores, so ours wins the name — but no unit is created for it, so a request that needs activating just
+  waits. Measured on this machine: with only the activation file, `gdbus call … ShowItems` hung until its own
+  timeout, nothing was started and nothing was logged; with the unit enabled the same call opened the folder
+  immediately.
+- `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service` — the activation file, kept because
+  it costs nothing, makes the name *activatable* on a bus that does honour a new file (and is what the
+  integration test exercises on a private `dbus-run-session`), and is the mechanism on a plain
+  dbus-daemon machine.
+
+Because of that, the unit asks for `--idle-timeout 0`: a service that exits would leave the name free with
+no unit for the bus to start, and "show in folder" would hang until something restarted it. The idle timeout
+still applies to a hand-run service, where activation is dynamic. `status` reports both the unit's state and
+who holds the name, so the failure mode above is a line of output rather than a mystery.
+
+A caveat worth stating: if something else already owns the name when the session starts (a running Nautilus
+holding `org.freedesktop.FileManager1`), that thing answers and our service exits saying so. `status` names
+it, and dropping the preinstalled Files app is what hands the name over — the user's decision, not an
+installer's.
+
+Its other design choices follow the rest of the plugin:
+
+- **The decisions are plain functions**, `directory_for`, `directories` and `handle`, and the D-Bus object is
+  a three-method shim over them. That is what lets the interesting cases — a file means its directory, a
+  URI that cannot be read is dropped rather than pointed at `$HOME`, a multi-selection is one window, a
+  startup id travels to the window — be tested without a bus. The bus parts are tested with one
+  (`tests/test_integration_filemanager1.py` runs a private `dbus-run-session`, so activation, dispatch,
+  reply and the service's own shutdown are all real).
+- **It ends in the same launcher.** `omarchy-launch-yazi <dir>`, exactly what the keybinding and the desktop
+  entry call, so the four routes cannot drift apart.
+- **`ShowItemProperties` opens the containing directory** rather than inventing a properties dialog. Yazi
+  has none; refusing would make the calling application show an error where the user asked for a folder.
+- **Losing is a designed outcome.** The name is taken with do-not-queue: if something else already answers
+  for the file manager, the service exits and says so, because queueing would mean holding requests it
+  never receives. `status` reports who holds the name, so "why did that open in Files again?" has an
+  answer: whatever already owned the name at the time.
+
+Two traps found the hard way, both worth keeping:
+
+- **A `dbus.service.BusName` that is not kept is released.** The first version called it and dropped the
+  return value; the name printed as taken and the service looked healthy, but the object was collected
+  immediately, the name went back to the bus, and the next request activated *Nautilus* instead. The fix is
+  one reference held for the lifetime of the loop, with a comment saying why.
+- **The interpreter is pinned, and this is the only file here where that is true.** The bus starts this
+  process, so there is no shell in between to inherit a `python3` from; the code needs `dbus-python` and
+  PyGObject, which are installed for the system Python (they are what Nautilus' own Python extensions run
+  on). A version manager's `python3` earlier in PATH has neither, so the shebang names `/usr/bin/python3`,
+  the installer checks that it can import both and otherwise says `omarchy pkg add python-dbus
+  python-gobject`, and the service says the same when it cannot import them. Its bus libraries are also
+  imported *inside* `serve()`, so the rest of the file — the part with the decisions — stays testable under
+  any interpreter.
+
 ## A flavor, not a `theme.toml`
 
 Yazi separates two things: a **flavor** (`flavors/<name>.yazi/flavor.toml`) is a ready-made theme, and the

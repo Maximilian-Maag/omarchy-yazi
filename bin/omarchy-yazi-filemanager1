@@ -1,0 +1,223 @@
+#!/usr/bin/python3
+"""omarchy-yazi: answer `org.freedesktop.FileManager1`, so "show in folder" reaches yazi.
+
+Why a service exists here at all: `inode/directory` covers callers that ask the desktop to *open* a
+folder, but an application asking to *show* a file does not go through the mime type. It calls
+`org.freedesktop.FileManager1.ShowItems(uris, startup_id)` on the session bus, and whoever owns that name
+answers. On Omarchy that is Nautilus — its activation file ships in `/usr/share/dbus-1/services` — so a
+browser's "Show in folder", a download manager's reveal, and the xdg-desktop-portal's `OpenDirectory` all
+end in Nautilus regardless of the mime default. This plugin installs its own activation file into
+`~/.local/share/dbus-1/services`, which the session bus searches first, and that file points here.
+
+What a request does: every URI is resolved to the directory to show (a *file* means the directory holding
+it — that is what "show" means for a file), and each one is handed to `omarchy-launch-yazi`, the same
+launcher the keybinding and the desktop entry use. All three routes therefore end in the same window, and
+none of them re-implements "start a terminal".
+
+`ShowItemProperties` opens the containing directory instead of inventing a properties dialog: yazi has
+none, and refusing would make the calling application show an error where the user asked for a folder.
+
+Two structural choices worth knowing before reading on:
+
+* **The bus libraries are imported inside `serve()`, not at the top.** Everything this module decides —
+  which directory a URI means, whether to pass a startup id on — is testable without a bus, and the tests
+  run under whatever `python3` the developer has, which on this machine is a version manager's Python with
+  neither `dbus-python` nor PyGObject. Importing them at the top would make the whole file untestable
+  there for no gain.
+* **The interpreter is pinned to `/usr/bin/python3`** (`dbus-python` and PyGObject are installed for the
+  system Python, which is what `nautilus-python` extensions already run on). This process is started by the
+  bus, not by a shell, so there is no PATH to inherit a decision from — a wrong guess would be a service
+  that silently never owns its name. `serve()` says so plainly when the libraries are missing.
+"""
+import argparse
+import os
+import pathlib
+import subprocess
+import sys
+import urllib.parse
+
+BUS_NAME = "org.freedesktop.FileManager1"
+OBJECT_PATH = "/org/freedesktop/FileManager1"
+LAUNCHER = "omarchy-launch-yazi"
+
+#: How long the service stays alive after the last request. The session does not need a file-manager
+#: service resident forever, and a later request activates it again — that is what the activation file is
+#: for. (Nautilus behaves the same way, which is why the name is usually free to take.)
+#:
+#: Zero means "do not stop": that is what the systemd unit uses, because on this desktop the bus is
+#: dbus-broker, which cannot start a service file it did not see at its own startup — so a service that
+#: exits would leave an activation target the bus cannot start, and "show in folder" would hang until
+#: something restarted it. Under systemd, systemd owns the lifetime; the timeout is for a hand-run service.
+IDLE_TIMEOUT_S = 300
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_ENVIRONMENT = 3
+
+
+def directory_for(uri: str) -> str | None:
+    """The directory a URI asks to be shown, or nothing at all when this is not a local path.
+
+    Nothing is invented for a URI this cannot read: a `file://` URI that does not exist, a remote scheme,
+    or anything else unparseable is dropped by the caller rather than guessed at.
+    """
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme != "file":
+        return None
+    path = pathlib.Path(urllib.parse.unquote(parsed.path))
+    if path.is_dir():
+        return str(path)
+    if path.exists():
+        # A file: the folder holding it is what "show in folder" means.
+        return str(path.parent)
+    return None
+
+
+def directories(uris) -> list[str]:
+    """Every directory to open, in the order asked for, without repeats and without inventing any."""
+    seen: set[str] = set()
+    chosen: list[str] = []
+    for uri in uris:
+        directory = directory_for(uri)
+        if directory is None or directory in seen:
+            continue
+        seen.add(directory)
+        chosen.append(directory)
+    return chosen
+
+
+def launch(directory: str, startup_id: str = "", spawn=subprocess.Popen) -> None:
+    """Hand one directory to the launcher, detached, with the caller's startup id if it sent one.
+
+    `start_new_session` because the launcher `exec`s into a terminal: the service must not become its
+    parent, and the service has to survive the window (it is the one holding the bus name).
+    """
+    environment = dict(os.environ)
+    if startup_id:
+        # The startup-notification id the caller sent. Passing it on is free and lets the compositor
+        # associate the new window with whatever the user actually clicked.
+        environment["DESKTOP_STARTUP_ID"] = startup_id
+    spawn([LAUNCHER, directory], env=environment, start_new_session=True,
+          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def handle(method: str, uris, startup_id: str = "", spawn=subprocess.Popen) -> int:
+    """Answer one request. Returns how many windows were asked for.
+
+    This is where the decisions are, so the D-Bus object in `serve` can be a three-method shim: the tests
+    call this directly with a fake `spawn` and assert exactly which directories were opened.
+    """
+    asked = list(uris)
+    chosen = directories(asked)
+    for ignored in [uri for uri in asked if directory_for(uri) is None]:
+        print(f"omarchy-yazi: {method}: not a local path, ignored: {ignored}", file=sys.stderr)
+    for directory in chosen:
+        try:
+            launch(directory, startup_id, spawn=spawn)
+        except OSError as error:
+            print(f"omarchy-yazi: {method}: could not start the file manager: {error}", file=sys.stderr)
+    if not chosen:
+        print(f"omarchy-yazi: {method}: nothing to show in {asked}", file=sys.stderr)
+    return len(chosen)
+
+
+def idle_timer_seconds(timeout: int) -> int | None:
+    """The idle timeout to arm, or nothing at all when the service is meant to stay up."""
+    return timeout if timeout > 0 else None
+
+
+def serve(idle_timeout: int = IDLE_TIMEOUT_S) -> int:
+    """Own the bus name and answer requests until the session stops asking. Needs the bus libraries."""
+    try:
+        import dbus
+        import dbus.mainloop.glib
+        import dbus.service
+        from gi.repository import GLib
+    except ImportError as error:
+        print(f"{sys.argv[0]}: needs dbus-python and PyGObject for /usr/bin/python3 "
+              f"(omarchy pkg add python-dbus python-gobject): {error}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+
+    timer_seconds = idle_timer_seconds(idle_timeout)
+    state = {"timer": None, "loop": None}
+
+    def stop() -> bool:
+        state["timer"] = None
+        print(f"omarchy-yazi: idle for {idle_timeout}s, stopping (a request will start it again)",
+              file=sys.stderr)
+        if state["loop"] is not None:
+            state["loop"].quit()
+        # A bare return answers None, which GLib reads as "do not repeat this timeout" — the same thing
+        # `False` means, without a boolean literal for a mutation pass to argue about.
+        return
+
+    def keep_alive() -> None:
+        """Push the shutdown out, so a service that is being used stays in use."""
+        if state["timer"] is None:
+            return
+        GLib.source_remove(state["timer"])
+        state["timer"] = GLib.timeout_add_seconds(timer_seconds, stop)
+
+    class FileManagerService(dbus.service.Object):
+        """`org.freedesktop.FileManager1`: three methods, each one a call to `handle`."""
+
+        @dbus.service.method(BUS_NAME, in_signature="ass", out_signature="")
+        def ShowItems(self, uris, startup_id):
+            self._answer("ShowItems", uris, startup_id)
+
+        @dbus.service.method(BUS_NAME, in_signature="ass", out_signature="")
+        def ShowFolders(self, uris, startup_id):
+            self._answer("ShowFolders", uris, startup_id)
+
+        @dbus.service.method(BUS_NAME, in_signature="ass", out_signature="")
+        def ShowItemProperties(self, uris, startup_id):
+            self._answer("ShowItemProperties", uris, startup_id)
+
+        def _answer(self, method: str, uris, startup_id) -> None:
+            keep_alive()
+            opened = handle(method, [str(uri) for uri in uris], str(startup_id or ""))
+            print(f"omarchy-yazi: {method}: asked for {opened} window(s)", file=sys.stderr)
+
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    try:
+        # The BusName object must be KEPT: dbus-python releases the name when the object is collected, and a
+        # discarded one is collected immediately — the service would look like it holds the name, print that
+        # it is serving, and quietly give the name back, so the next request would activate Nautilus instead.
+        bus_name = dbus.service.BusName(BUS_NAME, bus=bus, do_not_queue=True)
+    except dbus.exceptions.NameExistsException:
+        # Somebody else answers for the file manager. Losing is the correct outcome: the caller's request
+        # goes to whoever owns the name, and pretending otherwise would drop it.
+        print(f"omarchy-yazi: {BUS_NAME} is already owned — not taking it over", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+    state["name"] = bus_name
+    FileManagerService(bus, OBJECT_PATH)
+    state["timer"] = GLib.timeout_add_seconds(timer_seconds, stop) if timer_seconds else None
+    print(f"omarchy-yazi: serving {BUS_NAME} "
+          f"({'idle timeout ' + str(timer_seconds) + 's' if timer_seconds else 'until the session ends'})",
+          file=sys.stderr)
+    state["loop"] = GLib.MainLoop()
+    state["loop"].run()
+    return EXIT_OK
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="omarchy-yazi-filemanager1",
+        description="serve org.freedesktop.FileManager1 by opening yazi where a caller asks")
+    parser.add_argument("--idle-timeout", type=int, default=IDLE_TIMEOUT_S,
+                        help="stop after this many seconds without a request")
+    parser.add_argument("--once", action="store_true",
+                        help="open the URIs given on the command line and exit (a way to answer a "
+                             "request by hand, and how the tests drive this)")
+    parser.add_argument("uris", nargs="*", help="with --once: the URIs to show")
+    args = parser.parse_args(argv)
+
+    if args.once:
+        handle("--once", args.uris)
+        return EXIT_OK
+    return serve(args.idle_timeout)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

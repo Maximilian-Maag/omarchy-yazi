@@ -569,6 +569,120 @@ class DesktopEntrySearchCase(unittest.TestCase):
             self.assertEqual(yazi.desktop_entry_file(), theirs)
 
 
+class BusServiceFileCase(unittest.TestCase):
+    """Where the activation file goes: the directory the session bus searches before the system's."""
+
+    def test_it_lives_in_the_user_s_data_directory(self):
+        home = pathlib.Path("/tmp/example-data")
+        self.assertEqual(yazi.bus_service_file(data_home=home),
+                         home / "dbus-1" / "services" / "org.freedesktop.FileManager1.service")
+
+    def test_the_default_follows_xdg_data_home(self):
+        with mock.patch.dict("os.environ", {"XDG_DATA_HOME": "/tmp/example-data"}):
+            self.assertEqual(yazi.bus_service_file(),
+                             pathlib.Path("/tmp/example-data/dbus-1/services/"
+                                          "org.freedesktop.FileManager1.service"))
+
+    def test_the_file_is_named_after_the_bus_name_the_applications_call(self):
+        self.assertEqual(yazi.BUS_SERVICE_FILE, f"{yazi.FM1_BUS_NAME}.service")
+        self.assertEqual(yazi.FM1_BUS_NAME, "org.freedesktop.FileManager1")
+
+
+class ServiceUnitCase(unittest.TestCase):
+    """Where the unit lives, and what systemd says about it."""
+
+    def test_the_unit_lives_where_systemd_looks_for_user_units(self):
+        config = pathlib.Path("/tmp/example-config")
+        self.assertEqual(yazi.service_unit_file(config),
+                         config / "systemd" / "user" / "omarchy-yazi-filemanager1.service")
+
+    def test_the_state_is_systemd_s_own_word(self):
+        with mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout="active\n")):
+            self.assertEqual(yazi.service_unit_state(), "active")
+
+    def test_a_unit_systemd_cannot_be_asked_about_answers_nothing(self):
+        # `is-active` exits non-zero for an inactive unit, and there may be no user manager at all; `status`
+        # reports either as "not running" rather than failing.
+        for answer in (mock.Mock(returncode=3, stdout="inactive\n"), mock.Mock(returncode=1, stdout="")):
+            with self.subTest(answer=answer):
+                with mock.patch("subprocess.run", return_value=answer):
+                    self.assertEqual(yazi.service_unit_state(), "")
+        with mock.patch("subprocess.run", side_effect=OSError("no systemctl")):
+            self.assertEqual(yazi.service_unit_state(), "")
+
+
+class FileManagerOwnerCase(unittest.TestCase):
+    """Who answers for the file-manager name, read from the bus rather than assumed."""
+
+    def setUp(self):
+        self.calls = []
+
+        def fake_run(argv, **kwargs):
+            self.calls.append(list(argv))
+            answers = {
+                "GetNameOwner": mock.Mock(returncode=0, stdout='s ":1.44"\n'),
+                "GetConnectionUnixProcessID": mock.Mock(returncode=0, stdout="u 4242\n"),
+            }
+            for key, answer in answers.items():
+                if key in argv:
+                    return answer
+            return mock.Mock(returncode=0, stdout="")
+
+        patcher = mock.patch("subprocess.run", fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_owner_is_resolved_to_the_program_that_would_open_a_folder(self):
+        with mock.patch("os.readlink", lambda path: "/usr/bin/nautilus"), \
+                mock.patch("builtins.open", mock.mock_open(read_data=b"/usr/bin/nautilus\0--gapplication\0")):
+            owner = yazi.file_manager_owner()
+        self.assertEqual(owner["unique"], ":1.44")
+        self.assertEqual(owner["exe"], "/usr/bin/nautilus")
+        self.assertEqual(owner["command"], "/usr/bin/nautilus --gapplication")
+        self.assertIn("GetNameOwner", " ".join(self.calls[0]))
+        self.assertIn("GetConnectionUnixProcessID", " ".join(self.calls[1]))
+        self.assertEqual(self.calls[1][-1], ":1.44", "the unique name is what the second call needs")
+
+    def test_an_unowned_name_is_a_normal_state_not_an_error(self):
+        with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="",
+                                                                stderr="Call failed: no owner")):
+            self.assertEqual(yazi.file_manager_owner(), {"unique": "", "exe": "", "command": ""})
+
+    def test_a_bus_that_cannot_be_asked_answers_nothing(self):
+        with mock.patch("subprocess.run", side_effect=OSError("no busctl")):
+            self.assertEqual(yazi.file_manager_owner(), {"unique": "", "exe": "", "command": ""})
+
+    def test_an_owner_whose_process_cannot_be_read_still_names_the_connection(self):
+        # A process that exited between the two calls must not raise: `status` is the command a user runs
+        # when something is wrong.
+        with mock.patch("os.readlink", side_effect=OSError("gone")), \
+                mock.patch("builtins.open", side_effect=OSError("gone")):
+            self.assertEqual(yazi.file_manager_owner(),
+                             {"unique": ":1.44", "exe": "", "command": ""})
+
+    def test_a_pid_that_is_not_reported_answers_with_the_connection_only(self):
+        def fake_run(argv, **kwargs):
+            if "GetNameOwner" in argv:
+                return mock.Mock(returncode=0, stdout='s ":1.44"\n')
+            return mock.Mock(returncode=1, stdout="")
+
+        with mock.patch("subprocess.run", fake_run):
+            self.assertEqual(yazi.file_manager_owner(),
+                             {"unique": ":1.44", "exe": "", "command": ""})
+
+    def test_our_own_service_is_recognised_by_its_command_line_not_its_interpreter(self):
+        # Ours is a Python script: its executable is the interpreter, so only the argument names it. Matching
+        # on the executable would report our own service as somebody else's.
+        with mock.patch("os.readlink", lambda path: "/usr/bin/python3.14"), \
+                mock.patch("builtins.open",
+                           mock.mock_open(read_data=b"/usr/bin/python3\0"
+                                                    b"/opt/omarchy-yazi/omarchy-yazi-filemanager1\0")):
+            details = yazi.process_details("4242")
+        self.assertEqual(details["exe"], "/usr/bin/python3.14")
+        self.assertIn(yazi.SERVICE_NAME, details["command"],
+                      "the executable is an interpreter; only the command line names the service")
+
+
 class PathCase(unittest.TestCase):
     def test_the_paths_follow_the_xdg_variables(self):
         # A test (or a user) pinning either variable must never have this write into the real home.

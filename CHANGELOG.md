@@ -29,6 +29,14 @@ All notable changes to omarchy-yazi are documented here.
   `Terminal=false` — because the launcher is what starts the terminal — so every caller gets a window. Both
   the installer and the uninstall only ever touch an entry carrying this plugin's marker, so a
   `yazi.desktop` you wrote yourself is neither overwritten nor deleted.
+- **A service for applications that ask the *bus* for a file manager.** `inode/directory` covers "open this
+  folder", but an application asking to *show* a file — a browser's "Show in folder", a download manager's
+  reveal, the xdg-desktop-portal's `OpenDirectory` — does not use the mime type: it calls
+  `org.freedesktop.FileManager1.ShowItems` on the session bus, which Nautilus answers. This plugin installs a
+  service behind that name (`bin/omarchy-yazi-filemanager1`), a systemd user unit that owns the name from the
+  session start, and an activation file in `~/.local/share/dbus-1/services` for a bus that can start a newly
+  installed one. `status` reports who holds the name right now. (Both, and why, is in `docs/DESIGN.md`: this
+  desktop's bus is dbus-broker, which cannot start a service file it did not see at its own startup.)
 - **Themed from the applied theme, live.** `omarchy-yazi theme` reads
   `~/.local/state/omarchy/current/theme/colors.toml` and generates
   `~/.config/yazi/flavors/omarchy.yazi/flavor.toml` — a yazi *flavor*, which yazi merges with the user's
@@ -58,11 +66,17 @@ All notable changes to omarchy-yazi are documented here.
   (`omarchy pkg add yazi`) rather than reaching for root on the user's behalf.
 - Yazi's config files other than the flavor and the `[flavor]` selection are never touched — not
   `yazi.toml`, not `keymap.toml`. That is a test, not a promise: the CLI is scanned for ever naming them.
-- **Mutation-measured, four targets, all at 1.00** (`bin/omarchy-yazi`, `bin/omarchy-launch-yazi`,
-  `hooks/yazi-theme-set`, `install.sh`), against a floor of 0.80. One mutant is recorded as unobservable
-  rather than killed — the `|| true` that takes the require line back out of the user's `hyprland.lua` —
-  with the measurement and the POSIX reason in `tests/mutation.json`; the `|| true` itself is pinned by a
-  test, since without it the uninstall would abort before the rewrite on a config holding nothing else.
-  Two things the engine cannot see are documented instead of excused: `bin/bindings.lua` (no Lua engine;
-  pinned by the regression and installer tests) and the pieces of both suites that live outside the unit
-  file each target commands.
+- **Mutation-measured, five targets, all at 1.00** (`bin/omarchy-yazi`, `bin/omarchy-yazi-filemanager1`,
+  `bin/omarchy-launch-yazi`, `hooks/yazi-theme-set`, `install.sh`), against a floor of 0.80. One mutant is
+  recorded as unobservable rather than killed — the `|| true` that takes the require line back out of the
+  user's `hyprland.lua` — with the measurement and the POSIX reason in `tests/mutation.json`; the `|| true`
+  itself is pinned by a test, since without it the uninstall would abort before the rewrite on a config
+  holding nothing else. Two things the engine cannot see are documented instead of excused:
+  `bin/bindings.lua` (no Lua engine; pinned by the regression and installer tests) and the pieces of both
+  suites that live outside the unit file each target commands.
+- **The service needs `dbus-python` and PyGObject for `/usr/bin/python3`** — which is what Nautilus' own
+  Python extensions already run on, so on an Omarchy box they are present. It is the one file here with a
+  pinned interpreter, because the bus starts it: there is no shell to inherit a `python3` choice from, and
+  this machine's `python3` is a version manager's Python without either library. When they are missing the
+  installer says `omarchy pkg add python-dbus python-gobject` instead of letting a request fail silently,
+  and the service says the same when it cannot import them.

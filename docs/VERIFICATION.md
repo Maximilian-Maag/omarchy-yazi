@@ -12,10 +12,10 @@ when I ran it" is not a claim anyone can repeat.
 | policy | the repository's own rules: the five test kinds exist, the mutation floor, no root in the installer, version strings in step | `policy.json` + `tools/policy_check.py` |
 | unit | the palette → flavor mapping (a pure function), and every branch of selecting the flavor in the user's `theme.toml` | `tests/test_unit_yazi.py` |
 | regression | what must never happen: writing `yazi.toml`/`keymap.toml`, replacing a flavor the user chose, the hook passing `--force`, the installer reaching for root, the launcher hardcoding a terminal | `tests/test_regression_yazi.py` |
-| integration | the real CLI over a throwaway XDG tree: generate, regenerate, refuse, force, status — with `xdg-mime` and `yazi` stubbed at `subprocess.run` | `tests/test_integration_yazi.py` |
+| integration | the real CLI over a throwaway XDG tree: generate, regenerate, refuse, force, status — with `xdg-mime` and `yazi` stubbed at `subprocess.run`; and the file-manager service on a private `dbus-run-session`, where the bus activates it, a `gdbus call` reaches `ShowItems`, the launcher it asks is the one on PATH, and the service stops on its own | `tests/test_integration_yazi.py`, `tests/test_integration_filemanager1.py` |
 | shell | the installer's contract and the hook's, in a throwaway HOME with a stubbed desktop: links, mime claim, fragment, require line, hook, flavor, and uninstall removing only its own files | `tests/shell/test_install.sh`, `tests/shell/test_theme_set.sh` |
 | e2e | the launcher's argv (both modes, and the fallback on a box with no Omarchy helpers), then the *installed* symlink on PATH, then yazi's desktop entry | `tests/e2e/test_yazi.sh` |
-| mutation | four targets (`bin/omarchy-yazi`, `bin/omarchy-launch-yazi`, `hooks/yazi-theme-set`, `install.sh`); `bin/bindings.lua` is exempt with a reason, and what it must do is pinned by the regression suite | `tests/mutation.json` |
+| mutation | five targets (`bin/omarchy-yazi`, `bin/omarchy-yazi-filemanager1`, `bin/omarchy-launch-yazi`, `hooks/yazi-theme-set`, `install.sh`); `bin/bindings.lua` is exempt with a reason, and what it must do is pinned by the regression suite. The service's target runs both its suites, because the main loop and the do-not-queue flag only exist on a real bus | `tests/mutation.json` |
 
 ## The measured facts this plugin rests on
 
@@ -44,6 +44,38 @@ Each of these was read off the machine rather than assumed, and each one decides
   and keeps the symlink as the fallback. The palette keys read here are the ones the applied theme actually
   defines (`accent`, `selection`, `muted`, `background`, `foreground`, `red`, `green`, `yellow`, `orange`,
   `bright_foreground`), each with a documented fallback chain.
+- **The session bus on this box is `dbus-broker`**, and its activation is what decides the file-manager
+  question. `busctl --user` lists `org.freedesktop.FileManager1` as *activatable* with no owner even while
+  Nautilus is running (`/usr/bin/nautilus --gapplication-service`), and the system activation file
+  `/usr/share/dbus-1/services/org.freedesktop.FileManager1.service` points at that Nautilus. Installing our
+  own file with the same name into `$XDG_DATA_HOME/dbus-1/services` makes the bus use ours: measured by
+  watching the bus's own log, `dbus-broker-launch` reports *"Ignoring duplicate name
+  'org.freedesktop.FileManager1' in service file '/usr/share/…'"* — the `/usr/share` file is the duplicate
+  it drops, so the user-level one won. A second service started by hand then exits 3 with "is already
+  owned", and a request with nobody running activates ours and opens the folder (both asserted on a private
+  `dbus-run-session` in `tests/test_integration_filemanager1.py`).
+- **`dbus-python` releases a bus name whose `BusName` object is dropped.** The first version of the service
+  printed that it was serving and then handed the name straight back, so the next request activated
+  Nautilus again — a failure that looks exactly like "the plugin does not work" while the service's own log
+  says it is fine. The name object is now held for the lifetime of the loop.
+- **Owning the name needs a systemd user unit on this desktop, not only the activation file.** The session
+  bus here is **dbus-broker**, which builds its activation units when it *starts*: a `.service` file that
+  appears later is read (the bus logs the `/usr/share` one as the duplicate it ignores, so ours wins) but
+  there is no unit for it, so a request that needs activating sits and waits. Measured: after installing
+  only the activation file, `gdbus call … ShowItems` hung until its timeout, with nothing in the journal and
+  no unit started; the same call with `~/.config/systemd/user/omarchy-yazi-filemanager1.service` enabled and
+  active opened the folder in yazi on the first try. So the plugin installs both: the unit owns the name from
+  the session start (and on the next login, and every one after), the activation file remains for a bus that
+  does honour a new file, and `status` reports which of them is answering.
+- **A service that exits leaves a name the bus cannot activate again.** The idle timeout that keeps a
+  hand-run service from lingering is wrong under systemd for the reason above: with the name free and no
+  unit to start, "show in folder" would hang until something restarted it. The unit therefore asks for
+  `--idle-timeout 0` ("until the session ends") and systemd owns the lifetime; the timeout still applies to
+  a service started by hand or by a plain dbus-daemon, where activation is dynamic and a later request
+  starts it again.
+- **"Which program owns the name" cannot be answered from `/proc/<pid>/exe` for a Python service.** Our
+  service's executable is the interpreter, so `status` identifies it by its *command line* — otherwise it
+  reported our own service as somebody else's and told the user a request would go elsewhere.
 - **Nautilus stays installed.** Removing a package is the user's decision, not an installer's, and other
   parts of Omarchy still reference it. `status` prints whichever application currently answers for
   `inode/directory`, so the state is never guessed.
@@ -70,7 +102,13 @@ One thing a script cannot honestly claim, plus one it can only half-check.
    is the strongest evidence available without a person watching. Before the entry and the launcher's path
    argument existed, that same command produced no window at all and
    `Error: Inappropriate ioctl for device (os error 25)`.
-2. **The keys reaching the launcher.** `SUPER + SHIFT + F` and `SUPER + ALT + SHIFT + F` after the
+2. **An application asking the bus to show a file — measured with the call itself.**
+   `gdbus call --session --dest org.freedesktop.FileManager1 … ShowItems "['file://…/Downloads']" ""` is the
+   request a browser's "Show in folder" makes. With the unit active it replied `()`, the service logged
+   `ShowItems: asked for 1 window(s)`, a window `org.omarchy.yazi` titled *Yazi: Downloads* appeared, and
+   that `yazi`'s `/proc/<pid>/cwd` was the resolved directory. The service stayed `active` afterwards
+   (`--idle-timeout 0`), so the name it owns is not a name a later request would hang on.
+3. **The keys reaching the launcher.** `SUPER + SHIFT + F` and `SUPER + ALT + SHIFT + F` after the
    `hyprctl reload` the installer ran: yazi must appear in the home directory and in the active terminal's
    directory respectively. A binding only exists once the config has been loaded, and only a keypress
    exercises Hyprland's dispatcher end to end — the launcher's argv is pinned by the e2e suite, the
