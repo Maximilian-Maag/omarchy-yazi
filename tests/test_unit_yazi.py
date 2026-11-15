@@ -358,6 +358,23 @@ class SelectCase(unittest.TestCase):
         self.assertEqual(action, "selected")
         self.assertTrue(text.endswith("\n"))
 
+    def test_a_byte_order_mark_does_not_hide_the_flavor_section(self):
+        # A theme.toml an editor saved with a UTF-8 BOM: the mark is not whitespace, so `[flavor]` on the
+        # first line must still be the section — otherwise the edit appends a duplicate table (invalid TOML)
+        # and reports success.
+        original = "\ufeff[flavor]\ndark = \"omarchy\"\n"
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "already")
+        self.assertEqual(text, original)
+
+    def test_a_byte_order_mark_section_is_edited_rather_than_duplicated(self):
+        original = "\ufeff[flavor]\ndark = \"\"\n"
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text.count("[flavor]"), 1)
+        self.assertTrue(text.startswith("\ufeff"), "the byte-order mark survives the edit")
+        self.assertIn('dark = "omarchy"', text)
+
 
 class FlavorStateCase(unittest.TestCase):
     """`flavor_state`: the three answers about the generated file that can be wrong, not just missing."""
@@ -425,6 +442,10 @@ class SelectedFlavorCase(unittest.TestCase):
 
     def test_a_value_outside_the_section_is_not(self):
         self.assertEqual(yazi.selected_flavor('[other]\ndark = "omarchy"\n', ["dark"]), [""])
+
+    def test_a_byte_order_mark_section_is_still_the_selection(self):
+        self.assertEqual(yazi.selected_flavor("\ufeff[flavor]\ndark = \"omarchy\"\n", ["dark"]),
+                         ["omarchy"])
 
     def test_no_section_selects_nothing(self):
         self.assertEqual(yazi.selected_flavor('cwd = {}\n', ["dark"]), [""])
