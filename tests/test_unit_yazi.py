@@ -294,6 +294,27 @@ class SelectCase(unittest.TestCase):
         self.assertEqual(action, "already")
         self.assertEqual(text, original, "an idempotent hook must not rewrite the user's file")
 
+    def test_a_section_header_with_a_trailing_comment_is_still_the_section(self):
+        # `[flavor] # my choice` is a valid TOML header. Missing it appended a SECOND `[flavor]` table —
+        # a duplicate-table parse error, so yazi would not start — and skipped the foreign refusal.
+        original = '[flavor] # my choice\ndark = "omarchy"\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "already")
+        self.assertEqual(text, original)
+
+    def test_a_commented_foreign_header_is_reported_rather_than_duplicated(self):
+        original = '[flavor] # chosen\ndark = "catppuccin-mocha"\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "foreign:catppuccin-mocha")
+        self.assertEqual(text, original)
+
+    def test_appending_never_leaves_two_flavor_tables(self):
+        original = '[flavor] # my choice\ndark = ""\n'
+        text, action = yazi.select(original, ["dark"])
+        self.assertEqual(action, "updated")
+        self.assertEqual(text.count("[flavor]"), 1)
+        tomllib.loads(text)  # a duplicate table would raise here; yazi refuses to start on invalid TOML
+
     def test_a_missing_key_is_added_next_to_the_others(self):
         original = '[flavor]\nlight = "something"\n'
         text, action = yazi.select(original, ["dark"])
@@ -372,17 +393,45 @@ class FlavorStateCase(unittest.TestCase):
         self.assertFalse(state["flavor_current"])
 
     def test_the_selection_follows_the_theme_s_own_mode(self):
-        self.assertTrue(yazi.flavor_state(self.palette, "x", 'dark = "omarchy"\n')["flavor_selected"])
+        # The key is read inside `[flavor]` — the only place yazi honours it — so the fixtures carry the
+        # section a real theme.toml always has.
+        self.assertTrue(yazi.flavor_state(self.palette, "x",
+                                          '[flavor]\ndark = "omarchy"\n')["flavor_selected"])
         light = dict(self.palette, mode="light")
-        self.assertFalse(yazi.flavor_state(light, "x", 'dark = "omarchy"\n')["flavor_selected"])
-        self.assertTrue(yazi.flavor_state(light, "x", 'light = "omarchy"\n')["flavor_selected"])
+        self.assertFalse(yazi.flavor_state(light, "x",
+                                           '[flavor]\ndark = "omarchy"\n')["flavor_selected"])
+        self.assertTrue(yazi.flavor_state(light, "x",
+                                          '[flavor]\nlight = "omarchy"\n')["flavor_selected"])
 
     def test_a_file_that_selects_a_different_flavor_is_not_ours_to_claim(self):
-        state = yazi.flavor_state(self.palette, "x", 'dark = "catppuccin-mocha"\n')
+        state = yazi.flavor_state(self.palette, "x", '[flavor]\ndark = "catppuccin-mocha"\n')
+        self.assertFalse(state["flavor_selected"])
+
+    def test_a_key_outside_the_flavor_section_selects_nothing(self):
+        # yazi honours `dark` only inside `[flavor]`; a `dark` in another table must not answer for our
+        # selection, or `status` disagrees with the action the same file implies.
+        state = yazi.flavor_state(self.palette, "x", '[other]\ndark = "omarchy"\n')
         self.assertFalse(state["flavor_selected"])
 
     def test_a_file_that_selects_nothing_is_not_ours_either(self):
         self.assertFalse(yazi.flavor_state(self.palette, "x", '[mgr]\ncwd = {}\n')["flavor_selected"])
+
+
+class SelectedFlavorCase(unittest.TestCase):
+    """`selected_flavor`: the selection as read from the section yazi actually honours."""
+
+    def test_a_value_inside_the_section_is_the_selection(self):
+        self.assertEqual(yazi.selected_flavor('[flavor]\ndark = "omarchy"\n', ["dark"]), ["omarchy"])
+
+    def test_a_value_outside_the_section_is_not(self):
+        self.assertEqual(yazi.selected_flavor('[other]\ndark = "omarchy"\n', ["dark"]), [""])
+
+    def test_no_section_selects_nothing(self):
+        self.assertEqual(yazi.selected_flavor('cwd = {}\n', ["dark"]), [""])
+
+    def test_the_section_ends_at_the_next_header(self):
+        text = '[flavor]\ndark = "omarchy"\n\n[mgr]\ndark = "other"\n'
+        self.assertEqual(yazi.selected_flavor(text, ["dark"]), ["omarchy"])
 
 
 class LineValueCase(unittest.TestCase):

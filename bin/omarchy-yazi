@@ -42,7 +42,7 @@ import sys
 
 #: Kept in step with manifest.json and CHANGELOG.md by tests/test_regression_yazi.py, so a release cannot
 #: ship three different version strings.
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 #: The flavor's directory name inside yazi's config dir. Kebab-case and ``.yazi``-suffixed per yazi's
 #: flavor layout, namespaced after the plugin so it can never collide with a flavor the user installed
@@ -333,8 +333,9 @@ FLAVOR_SECTION = "[flavor]"
 
 #: A TOML section header, and only that: a line that *starts* with `[` or *ends* with `]` is not one.
 #: A comment mentioning `[flavor]`, or a multi-line array's closing `]`, would otherwise be read as the
-#: end of the section — and the edit would then stop in the wrong place.
-SECTION = re.compile(r"^\[[^\]]*\]$")
+#: end of the section — and the edit would then stop in the wrong place. A header may carry a trailing
+#: comment (`[flavor] # my choice`): that still IS a header, and the comment is not part of the name.
+SECTION = re.compile(r"^(\[[^\]]*\])\s*(?:#.*)?$")
 
 
 def selection_slots(palette: dict[str, str]) -> list[str]:
@@ -375,15 +376,30 @@ def section_span(lines: list[str]) -> tuple[int | None, int]:
     start = None
     end = len(lines)
     for index, line in enumerate(lines):
-        stripped = line.strip()
-        if SECTION.match(stripped):
+        match = SECTION.match(line.strip())
+        if match:
             if start is None:
-                if stripped == FLAVOR_SECTION:
+                if match.group(1) == FLAVOR_SECTION:
                     start = index
             else:
                 end = index
                 break
     return start, end
+
+
+def selected_flavor(text: str, slots: list[str]) -> list[str]:
+    """The flavor the `[flavor]` section chooses, one value per slot — the region the edit owns.
+
+    Reading the whole file instead would let a ``dark = ...`` in any *other* table answer for the flavor,
+    while yazi honours the key only inside ``[flavor]``. `status` and the action the same file implies
+    would then disagree.
+    """
+    lines = text.splitlines()
+    start, end = section_span(lines)
+    if start is None:
+        return ["" for _ in slots]
+    section = "\n".join(lines[start + 1:end])
+    return [line_value(section, slot) or "" for slot in slots]
 
 
 def select(text: str, slots: list[str], name: str = FLAVOR_NAME,
@@ -574,7 +590,7 @@ def flavor_state(palette: dict[str, str], generated: str, selected: str) -> dict
     tests can call with a palette and a file's contents instead of hiding inside the command.
     """
     slots = selection_slots(palette)
-    chosen = [line_value(selected, slot) or "" for slot in slots]
+    chosen = selected_flavor(selected, slots)
     return {
         "flavor_generated_by_us": generated.startswith(MARKER),
         # Without an applied theme there is nothing to compare against, so the answer is "not known to be

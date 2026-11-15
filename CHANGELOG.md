@@ -2,6 +2,16 @@
 
 All notable changes to omarchy-yazi are documented here.
 
+## 0.1.1
+
+### Fixed
+
+- **A `[flavor]` header with a trailing comment is recognised.** `[flavor] # my choice` read as "no
+  `[flavor]` section", so `theme` appended a second `[flavor]` table — invalid TOML, which yazi refuses to
+  start on — and skipped the foreign-flavor refusal. `status` also read the selection from anywhere in the
+  file rather than from the section yazi actually honours, so it could disagree with the action the same
+  file implies.
+
 ## 0.1.0
 
 ### Added

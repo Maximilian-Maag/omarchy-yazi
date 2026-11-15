@@ -159,9 +159,13 @@ check_contains "the installed launcher opens yazi the same way" "-- yazi" \
       "$(grep '^xdg-terminal-exec' "$LOG")"
 
 : > "$LOG"
+# The version the CLI must answer with is read from the manifest, so a release does not have to edit this
+# test too; the non-empty guard keeps the check from passing vacuously if the manifest cannot be read.
+WANT_VERSION="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO/manifest.json" | head -1)"
+check "the manifest names a version" "${WANT_VERSION:+nonempty}" "nonempty"
 out="$(PATH="$FAKEBIN:$BIN:$PYBIN:$PATH" HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG" XDG_STATE_HOME="$STATE" \
        "$BIN/omarchy-yazi" --version 2>&1)"
-check_contains "the installed CLI answers for itself" "0.1.0" "$out"
+check_contains "the installed CLI answers for itself" "$WANT_VERSION" "$out"
 
 out="$(PATH="$FAKEBIN:$BIN:$PYBIN:$PATH" HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG" XDG_STATE_HOME="$STATE" \
        "$BIN/omarchy-yazi" status 2>&1)"
