@@ -97,10 +97,30 @@ uninstall() {
     say "removed $FRAGMENT"
   fi
   if [[ -f $HYPR_MAIN ]] && grep -qF "$REQUIRE_LINE" "$HYPR_MAIN"; then
-    # The line is removed by exact content, with `grep` rather than `sed -i`: the user's config is only
-    # ever rewritten one line smaller, and no editor is asked to interpret anything in it.
+    # The line is removed by exact content rather than by `sed -i`, so the user's config is only ever
+    # rewritten one line smaller and no editor is asked to interpret anything in it. install.sh writes
+    # the require line as a block — a blank line, a `-- omarchy-yazi keybindings` marker, then the line
+    # — so the whole block comes back out: leaving the marker (and its blank line) behind would stack
+    # another marker on the file at every install/uninstall cycle.
+    local marker='-- omarchy-yazi keybindings'
     kept="$(mktemp)"
-    grep -vxF "$REQUIRE_LINE" "$HYPR_MAIN" > "$kept" || true
+    mapfile -t lines < "$HYPR_MAIN"
+    out=()
+    for line in "${lines[@]}"; do
+      if [[ $line == "$REQUIRE_LINE" ]]; then
+        if (( ${#out[@]} )) && [[ ${out[-1]} == "$marker" ]]; then
+          unset 'out[-1]'
+          if (( ${#out[@]} )) && [[ -z ${out[-1]} ]]; then
+            unset 'out[-1]'
+          fi
+        fi
+        continue
+      fi
+      out+=("$line")
+    done
+    for line in ${out[@]+"${out[@]}"}; do
+      printf '%s\n' "$line"
+    done > "$kept"
     mv "$kept" "$HYPR_MAIN"
     say "took the require line back out of $HYPR_MAIN"
   fi

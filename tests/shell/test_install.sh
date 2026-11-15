@@ -397,6 +397,33 @@ check "a config without our line is left byte-identical" "$before" \
       "$(sha256sum "$CFG/hypr/hyprland.lua" | cut -d' ' -f1)"
 check_absent "and nothing is claimed about removing a line" "took the require line" "$out"
 
+# A full install/uninstall cycle leaves the user's hyprland.lua exactly as it was: install adds the require
+# line as a block — a blank line, a `-- omarchy-yazi keybindings` marker, then the line — so the uninstall
+# has to take the whole block back, or every cycle stacks another marker on the user's config.
+printf -- '-- my own hyprland.lua\nhl.monitor({ output = "eDP-1" })\n' > "$CFG/hypr/hyprland.lua"
+before="$(sha256sum "$CFG/hypr/hyprland.lua" | cut -d' ' -f1)"
+run_install >/dev/null 2>&1
+run_install --uninstall >/dev/null 2>&1
+check "an install/uninstall round-trip leaves hyprland.lua byte-identical" "$before" \
+      "$(sha256sum "$CFG/hypr/hyprland.lua" | cut -d' ' -f1)"
+check "and no marker is left behind to stack up" "0" \
+      "$(grep -c -- '-- omarchy-yazi keybindings' "$CFG/hypr/hyprland.lua")"
+
+# A require line with no marker above it (added by hand, or by an older version): only the line goes, and the
+# user's own line above it must survive — the marker check must not become "drop the line above the require
+# line whatever it is".
+printf -- '-- my own hyprland.lua\nrequire("hypr.yazi-bindings")\n' > "$CFG/hypr/hyprland.lua"
+run_install --uninstall >/dev/null 2>&1
+check "a hand-added require line is removed without touching the line above it" \
+      "-- my own hyprland.lua" "$(cat "$CFG/hypr/hyprland.lua")"
+
+# A marker with no blank line before it must not take the user's own line above it with it.
+printf -- '-- my own hyprland.lua\n-- omarchy-yazi keybindings\nrequire("hypr.yazi-bindings")\n' \
+  > "$CFG/hypr/hyprland.lua"
+run_install --uninstall >/dev/null 2>&1
+check "a marker with no blank line before it does not eat the user's own line" \
+      "-- my own hyprland.lua" "$(cat "$CFG/hypr/hyprland.lua")"
+
 # A link that is not ours is not the installer's to delete.
 ln -sfn /bin/true "$BIN/omarchy-yazi"
 out="$(run_install --uninstall 2>&1)"
