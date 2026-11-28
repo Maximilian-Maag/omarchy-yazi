@@ -135,6 +135,26 @@ check_contains "and the home directory is opened instead" "--dir=$HOME_DIR" \
       "$(grep '^xdg-terminal-exec' "$LOG")"
 check_contains "with the reason on stderr, not in the desktop's face" "$TMP/no-such-dir" "$err"
 
+# A caller that waits for the command it ran must not wait for the *window*: xdg-open's generic path runs
+# an entry's Exec with `env` and waits (measured on this machine: `timeout 10 xdg-open ~/Dokumente` returned
+# 124 while the window was open), and it assumes a file manager that daemonises the way Nautilus does. The
+# entry therefore passes --detach, and the terminal here takes long enough that waiting for it is visible.
+stub xdg-terminal-exec 'sleep 2'
+: > "$LOG"
+started=$(date +%s%N)
+PATH="$FAKEBIN:$PATH" HOME="$HOME_DIR" bash "$LAUNCHER" --detach "$TMP/Downloads"
+detached_rc=$?
+elapsed_ms=$(( ($(date +%s%N) - started) / 1000000 ))
+check "the detached launcher succeeds" "0" "$detached_rc"
+if (( elapsed_ms < 1000 )); then returned_at_once=yes; else returned_at_once=no; fi
+check "and returns without waiting for the terminal it started" "yes" "$returned_at_once"
+for _ in {1..80}; do grep -q '^xdg-terminal-exec' "$LOG" && break; sleep 0.05; done
+check_contains "the detached copy opens the directory it was given" "--dir=$TMP/Downloads" \
+      "$(grep '^xdg-terminal-exec' "$LOG")"
+check_contains "and runs yazi the same way the foreground route does" "-- yazi" \
+      "$(grep '^xdg-terminal-exec' "$LOG")"
+stub xdg-terminal-exec 'exit 0'
+
 printf 'end to end: the installed chain\n'
 
 # Install into a throwaway HOME and run the *installed* launcher, so what is exercised is the object the

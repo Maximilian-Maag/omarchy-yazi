@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "Maximilian-Maag.yazi",
   "name": "Yazi",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "Maximilian-Maag",
   "license": "MIT",
   "description": "Makes yazi the desktop's file manager, themed from the applied Omarchy theme: claims inode/directory for yazi's own desktop entry so xdg-open and every application's \"show in folder\" land there, points SUPER + SHIFT + F (and SUPER + ALT + SHIFT + F for the active terminal's directory) at it, and generates a yazi flavor from the live colors.toml — into a flavor of its own, so a theme change never touches the user's theme.toml beyond the one line that selects it.",

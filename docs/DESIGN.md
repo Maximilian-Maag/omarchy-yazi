@@ -37,6 +37,13 @@ and the entry and the keybinding run the same command. Two consequences worth st
   there is reported on stderr instead of being silently swapped for `$HOME`.
 * Both the installer and the uninstall only touch an entry whose first line is this plugin's marker, so a
   `yazi.desktop` written by the user is neither overwritten nor deleted — the same rule as `theme.toml`.
+* The entry passes `--detach`, because a caller that runs it in the foreground waits for it and the
+  launcher `exec`s `uwsm-app`, which stays for the window's lifetime. `xdg-open`'s generic path is such a
+  caller — it runs the entry's `Exec` with `env "$command" "$@"` and waits, assuming a file manager that
+  daemonises the way Nautilus does — so `timeout 10 xdg-open <dir>` returned 124 while the window was open
+  (measured, `docs/VERIFICATION.md`). `--detach` re-invokes the launcher in a session of its own and
+  returns, which keeps one launch line *and* gives the caller its exit status at once. The keybinding does
+  not need it: the compositor does not wait for what it spawns.
 
 The one thing this plugin deliberately does **not** do is remove the preinstalled Files app. Nautilus is
 still a dependency of other parts of Omarchy (`nautilus-python` extensions, the theme's background

@@ -16,12 +16,34 @@
 #                                     argument means its directory, which is what "show in folder" means.
 #   omarchy-launch-yazi --cwd         where the focused terminal stands (Omarchy's `nautilus-cwd`, which
 #                                     is what `SUPER + ALT + SHIFT + F` is for)
+#   omarchy-launch-yazi --detach …    one of the above, in a session of its own — what the desktop entry
+#                                     uses, because a caller that runs the entry in the foreground would
+#                                     otherwise wait for the window to close (see below)
 #
 # The app-id `org.omarchy.*` is what makes Omarchy treat the window as a first-class app (floating rules,
 # its own icon, the bar's window list), so it is spelled out rather than derived from the binary name.
+#
+# `--detach` exists for callers that wait for the command they ran to exit. The launcher `exec`s into
+# `uwsm-app`, which stays for the app's lifetime, so such a caller waits for the yazi *window*: measured
+# with the installed desktop entry, `timeout 10 xdg-open ~/Dokumente` returned 124 while the window was
+# open, because xdg-open's generic path runs an entry's `Exec` in the foreground (`search_desktop_file`
+# ends in `env "$command" "$@"`, xdg-utils 1.2.1) and assumes a file manager that daemonises the way
+# Nautilus does. The compositor does not wait, so the keybinding needs nothing here — but the entry is
+# handed to anything, including `gio open` (which returns by itself) and applications that wait.
 set -euo pipefail
 
 APP_ID="org.omarchy.yazi"
+
+# Hand over to a copy of this launcher in a session of its own and return at once, which is the whole of
+# `--detach`: the caller keeps its exit status, and the window outlives it. stdout is dropped because this
+# launcher has nothing to say on it; stderr is left as inherited, because the one message it can print (a
+# path that is not there) is printed at start-up, while the caller is still reading, and a desktop entry
+# spawned by the session's app launcher hands its stderr to the journal anyway.
+if [[ ${1:-} == --detach ]]; then
+  shift
+  setsid "$0" "$@" </dev/null >/dev/null &
+  exit 0
+fi
 
 # Where to open, resolved in the order the three cases above describe. An argument that does not exist is
 # not silently turned into the home directory: that would open the wrong folder and look like it worked.
