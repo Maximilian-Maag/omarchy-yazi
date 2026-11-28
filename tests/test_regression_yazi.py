@@ -172,6 +172,19 @@ class LauncherCase(unittest.TestCase):
         # and would hold the terminal's foreground while yazi runs.
         self.assertEqual(body_count(self.body, "exec setsid"), 1)
 
+    def test_it_can_hand_over_to_a_detached_copy(self):
+        # A caller that runs this launcher in the foreground waits for `uwsm-app`, which stays for the
+        # window's lifetime — measured: `timeout 10 xdg-open ~/Dokumente` returned 124 while the window was
+        # open, because xdg-utils runs an entry's `Exec` with `env` and waits (it assumes a file manager
+        # that daemonises, as Nautilus does). `--detach` re-invokes this same file in a session of its own,
+        # so the one launch line below is still the only launch line, and the caller gets its status at once.
+        self.assertIn("if [[ ${1:-} == --detach ]]", self.body)
+        self.assertIn('setsid "$0" "$@" </dev/null >/dev/null &', self.body)
+        # Read before the argument becomes a directory: `omarchy-launch-yazi --detach ~/Downloads` must
+        # open Downloads, not a directory called `--detach`.
+        self.assertLess(self.body.index("--detach"), self.body.index("if [[ -d ${1} ]]"),
+                        "the flag has to be read before the argument is read as a path")
+
 
 class DesktopEntryCase(unittest.TestCase):
     """The entry this plugin installs, and the search order that puts it in front of the package's.
@@ -191,9 +204,16 @@ class DesktopEntryCase(unittest.TestCase):
 
     def test_it_runs_the_launcher_not_yazi_directly(self):
         # `Exec=yazi %f` with no terminal attached is exactly the failure this file exists to avoid.
-        self.assertIn("Exec=omarchy-launch-yazi %f", self.text)
+        self.assertIn("Exec=omarchy-launch-yazi --detach %f", self.text)
         self.assertNotIn("Exec=yazi", self.text)
         self.assertTrue((REPO / "bin" / "omarchy-launch-yazi").exists())
+
+    def test_it_asks_for_the_detached_launcher_and_that_flag_exists(self):
+        # The entry is what a *waiting* caller runs (xdg-open's generic path runs it with `env` and waits),
+        # so it must not be handed the foreground form — and the flag it names has to be one the launcher
+        # implements, or every folder would be opened as a path called `--detach`.
+        self.assertIn("--detach", self.text)
+        self.assertIn("--detach", code_only(REPO / "bin" / "omarchy-launch-yazi"))
 
     def test_it_claims_the_folder_mime_type_and_nothing_else(self):
         mimetype = re.search(r"^MimeType=(.*)$", self.text, re.MULTILINE).group(1)

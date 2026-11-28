@@ -26,6 +26,16 @@ Each of these was read off the machine rather than assumed, and each one decides
   is `xdg-terminal-exec` (present: `/usr/bin/xdg-terminal-exec`, preferring `foot` from
   `/usr/share/omarchy/default/xdg-terminal-exec/hyprland-xdg-terminals.list`). So the launcher uses the
   same command, with the app-id `org.omarchy.yazi`.
+- **`xdg-open` runs a desktop entry's `Exec` in the foreground and waits for it.** xdg-utils 1.2.1
+  (`/usr/bin/xdg-open`, the generic path reachable on a bare Hyprland session) ends `search_desktop_file`
+  in `env "$command" "$@"` — no fork into the background, because the entry it expects is a file manager
+  that daemonises the way `nautilus --new-window` does. Measured with this plugin's entry installed and
+  the window up: `timeout 10 xdg-open ~/Dokumente` returned **124** (still waiting), while the window
+  *Yazi: Dokumente* was open and correct; the same command returned 0 the moment the window was closed.
+  `uwsm-app` is what it waited on (`time uwsm-app -- sleep 4` → 4.0 s: it stays for the app's lifetime).
+  `gio open` does **not** wait (GLib spawns and returns — measured: the window opens and the command exits
+  immediately), and the bus service spawns detached with `start_new_session`. Hence the entry's
+  `--detach`: a caller that waits gets its exit status at once and the window outlives it.
 - **Yazi's flavor layout** (docs for 26.9.1): `~/.config/yazi/flavors/<name>.yazi/flavor.toml`, merged by
   yazi with the user's `theme.toml`, the user's file winning. The generated flavor is checked against the
   *shipped* preset's key names and style syntax (`yazi-config/preset/theme-dark.toml` at tag `v26.9.1`),
@@ -101,7 +111,9 @@ One thing a script cannot honestly claim, plus one it can only half-check.
    (it is a symlink into the user's Nextcloud folder here) — i.e. the directory asked for, resolved, which
    is the strongest evidence available without a person watching. Before the entry and the launcher's path
    argument existed, that same command produced no window at all and
-   `Error: Inappropriate ioctl for device (os error 25)`.
+   `Error: Inappropriate ioctl for device (os error 25)`. Since 0.1.2 it also *returns*: the same command
+   finishes in milliseconds and the window it started is still open afterwards, which is the half that
+   `timeout 10 xdg-open …` → 124 used to fail.
 2. **An application asking the bus to show a file — measured with the call itself.**
    `gdbus call --session --dest org.freedesktop.FileManager1 … ShowItems "['file://…/Downloads']" ""` is the
    request a browser's "Show in folder" makes. With the unit active it replied `()`, the service logged

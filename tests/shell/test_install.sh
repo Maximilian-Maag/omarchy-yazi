@@ -176,7 +176,7 @@ check_contains "the desktop entry is installed for this user" "installed yazi.de
 check "at the path the desktop searches first" "yes" \
       "$([[ -f $DATA/applications/yazi.desktop ]] && echo yes || echo no)"
 check "it runs the launcher rather than yazi directly" "1" \
-      "$(grep -c '^Exec=omarchy-launch-yazi %f$' "$DATA/applications/yazi.desktop")"
+      "$(grep -c '^Exec=omarchy-launch-yazi --detach %f$' "$DATA/applications/yazi.desktop")"
 check "and spawns the terminal itself" "1" \
       "$(grep -c '^Terminal=false$' "$DATA/applications/yazi.desktop")"
 check "a second install does not rewrite it" "1" \

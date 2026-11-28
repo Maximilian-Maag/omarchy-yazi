@@ -7,7 +7,8 @@ application asking for a folder, and an application asking to *show* a file cann
 
 - **Opening a folder** — `SUPER + SHIFT + F`, `xdg-open ~/Downloads`, and any application's "show in
   folder" all land in yazi, because `inode/directory` points at this plugin's own entry. One mime type and
-  no others.
+  no others. The entry hands over to a detached launcher, so `xdg-open` returns while the window it
+  opened stays up.
 - **Where the terminal is** — `SUPER + ALT + SHIFT + F` opens yazi in the directory the focused terminal
   is standing in, the way Omarchy's `nautilus-cwd` binding does for the preinstalled Files app.
 - **"Show in folder" from an application** — browsers, download managers and the xdg-desktop-portal ask

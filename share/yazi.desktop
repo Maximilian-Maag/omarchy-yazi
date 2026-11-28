@@ -4,7 +4,7 @@
 Type=Application
 Name=Yazi
 Comment=Terminal file manager, in the theme you applied
-Exec=omarchy-launch-yazi %f
+Exec=omarchy-launch-yazi --detach %f
 Terminal=false
 MimeType=inode/directory
 Icon=yazi

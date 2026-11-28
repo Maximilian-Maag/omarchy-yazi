@@ -42,7 +42,7 @@ import sys
 
 #: Kept in step with manifest.json and CHANGELOG.md by tests/test_regression_yazi.py, so a release cannot
 #: ship three different version strings.
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 #: The flavor's directory name inside yazi's config dir. Kebab-case and ``.yazi``-suffixed per yazi's
 #: flavor layout, namespaced after the plugin so it can never collide with a flavor the user installed
