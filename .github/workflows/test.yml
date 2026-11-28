@@ -8,14 +8,17 @@ on:
 
 jobs:
   suite:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # the policy check diffs against the base branch
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      # No `actions/setup-python`: it publishes no build for Arch (`The version '3.12' … was not found
+      # for this operating system`), and the runner's own python3 is the interpreter the suite runs under
+      # here (`tomllib`, which the CLI's tests parse TOML with, needs 3.11+). What the suite needs beyond
+      # the stdlib — `desktop-file-validate`, `dbus-run-session`, `/usr/bin/python3` with dbus-python for
+      # the bus integration test — is part of the desktop this runner stands on, and each test that needs
+      # something absent skips with a note rather than passing silently.
       - name: All test kinds (policy, unit, regression, integration, e2e, shell, mutation)
         run: bash tools/run_tests.sh
         env:
