@@ -24,6 +24,12 @@ Nothing else under ``~/.config/yazi`` is touched: no ``yazi.toml``, no ``keymap.
 preview preferences — this plugin themes yazi and makes it the thing that opens a folder, and stops
 there. The one thing it will not do is invent a preference for the user.
 
+``status`` also reports a route this file only *reads*: whether an application's "Open…" now opens yazi.
+That is xdg-desktop-portal asking for ``org.freedesktop.impl.portal.FileChooser`` and a backend answering
+with a terminal file manager — ``install.sh``'s work, reported here as the separate facts it is made of
+(backend, portal definition, the preference naming it, its unit, and ``GTK_USE_PORTAL``) because each one
+has a different fix.
+
 Subcommands:
   theme [--force] [--dry-run] [--json]   generate the flavor from the applied theme
   status [--json]                        what is applied, what is generated, what the desktop does
@@ -42,7 +48,7 @@ import sys
 
 #: Kept in step with manifest.json and CHANGELOG.md by tests/test_regression_yazi.py, so a release cannot
 #: ship three different version strings.
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 
 #: The flavor's directory name inside yazi's config dir. Kebab-case and ``.yazi``-suffixed per yazi's
 #: flavor layout, namespaced after the plugin so it can never collide with a flavor the user installed
@@ -69,6 +75,21 @@ DIRECTORY_MIME = "inode/directory"
 FM1_BUS_NAME = "org.freedesktop.FileManager1"
 SERVICE_NAME = "omarchy-yazi-filemanager1"
 BUS_SERVICE_FILE = f"{FM1_BUS_NAME}.service"
+
+#: The file-dialog route. An application's "Open…" does not call a file manager: it asks xdg-desktop-portal
+#: for this implementation interface, and a portal *backend* draws the answer. The backend used here is a
+#: wrapper around a terminal file manager, so these are the spec's and that backend's names — `status`
+#: reports against the same strings `install.sh` writes.
+PORTAL_IFACE = "org.freedesktop.impl.portal.FileChooser"
+PORTAL_BACKEND = "termfilechooser"
+TERMFILECHOOSER = "xdg-desktop-portal-termfilechooser"
+PORTAL_BUS_NAME = "org.freedesktop.impl.portal.desktop.termfilechooser"
+PREFERRED_KEY = f"{PORTAL_IFACE}={PORTAL_BACKEND}"
+
+#: The file xdg-desktop-portal actually reads for this preference on Hyprland. `portals.conf` is what its
+#: documentation names, but on 1.22 the *desktop-suffixed* name in `$XDG_CONFIG_HOME` is searched first and
+#: the generic one only from `/etc/xdg`, `~/.local/share` and `/usr/share` — measured, see docs/VERIFICATION.md.
+PORTALS_CONF_NAME = "hyprland-portals.conf"
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -650,9 +671,104 @@ def service_unit_file(config: pathlib.Path | None = None) -> pathlib.Path:
     return (config or config_home()) / "systemd" / "user" / f"{SERVICE_NAME}.service"
 
 
-def service_unit_state() -> str:
-    """systemd's own word for the unit: `active`, `inactive`, `failed`, … or nothing when it cannot be asked."""
-    return command_answer(["systemctl", "--user", "is-active", f"{SERVICE_NAME}.service"])
+def service_unit_state(name: str = SERVICE_NAME) -> str:
+    """systemd's own word for a unit: `active`, `inactive`, `failed`, … or nothing when it cannot be asked.
+
+    The name is a parameter because this plugin now owns two units — the file-manager service and the portal
+    backend — and the question is the same one for both.
+    """
+    return command_answer(["systemctl", "--user", "is-active", f"{name}.service"])
+
+
+def termfilechooser_binary(environ: dict[str, str] | None = None,
+                           home: pathlib.Path | None = None) -> str:
+    """Where the portal backend is, in the order `install.sh` looks for it: override, user build, system.
+
+    A build of the user's own is deliberately in this list: the backend is a small C program and nothing
+    about this route needs root, so `~/.local/libexec` is a first-class place for it to live.
+    """
+    env = os.environ if environ is None else environ
+    root = pathlib.Path(os.path.expanduser("~")) if home is None else home
+    candidates = [env.get("OMARCHY_YAZI_TERMFILECHOOSER", ""),
+                  str(root / ".local" / "libexec" / TERMFILECHOOSER),
+                  f"/usr/local/libexec/{TERMFILECHOOSER}",
+                  f"/usr/libexec/{TERMFILECHOOSER}"]
+    for candidate in candidates:
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return ""
+
+
+def portals_conf_path(config: pathlib.Path | None = None) -> pathlib.Path:
+    """The file whose `[preferred]` section decides which backend answers `FileChooser` here."""
+    return (config or config_home()) / "xdg-desktop-portal" / PORTALS_CONF_NAME
+
+
+def preferred_backend(text: str, interface: str = PORTAL_IFACE) -> str:
+    """The backend a `portals.conf` text names for `interface`, or "" — pure, so the reading is testable.
+
+    Only keys inside `[preferred]` count (the file's other sections configure other interfaces), comment
+    lines are skipped, and the last matching key wins — the same reading the portal itself does with a file
+    that names one key twice. A `default=` entry is not consulted: what this reports is whether the file
+    names a backend *for this interface*, which is the fact that decides the question.
+    """
+    section = ""
+    answer = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            end = line.find("]")
+            section = line[1:end].strip() if end > 0 else ""
+            continue
+        if section != "preferred":
+            continue
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == interface:
+            answer = value.strip()
+    return answer
+
+
+def file_dialog_state(config: pathlib.Path | None = None, data_home: pathlib.Path | None = None,
+                      binary: str | None = None, unit_state: str | None = None) -> dict[str, object]:
+    """Whether an application asking for a file gets yazi, as the five facts that decide it.
+
+    Every one of them can be true while another is false — a backend installed but no preference naming it,
+    a preference naming a backend that is not installed, GTK 3 applications not asking the portal at all —
+    and each has a different fix. Which is why they are reported separately instead of as one "wired" flag.
+    """
+    home = data_home or pathlib.Path(os.environ.get("XDG_DATA_HOME")
+                                     or os.path.expanduser("~/.local/share"))
+    found = termfilechooser_binary() if binary is None else binary
+    conf = portals_conf_path(config)
+    conf_text = read_text(conf)
+    plugin_conf = (config or config_home()) / TERMFILECHOOSER / "config"
+    system_portal = pathlib.Path("/usr/share/xdg-desktop-portal/portals") / f"{PORTAL_BACKEND}.portal"
+    user_portal = home / "xdg-desktop-portal" / "portals" / f"{PORTAL_BACKEND}.portal"
+    activation = home / "dbus-1" / "services" / f"{PORTAL_BUS_NAME}.service"
+    unit = (config or config_home()) / "systemd" / "user" / f"{TERMFILECHOOSER}.service"
+    return {
+        "backend": found,
+        "backend_present": bool(found),
+        "portals_conf": str(conf),
+        "named_backend": preferred_backend(conf_text),
+        # Both places a portal definition is looked for: the package puts one in /usr/share, a user-local
+        # build needs one in the user's data directory.
+        "portal_definition": str(system_portal) if system_portal.exists() else str(user_portal),
+        "portal_definition_present": system_portal.exists() or user_portal.exists(),
+        "plugin_config": str(plugin_conf),
+        "plugin_config_is_ours": read_text(plugin_conf).startswith(MARKER),
+        "activation_file": str(activation),
+        "activation_file_is_ours": read_text(activation).startswith(MARKER),
+        "service_unit": str(unit),
+        "service_unit_installed": unit.exists() and read_text(unit).startswith(MARKER),
+        "service_unit_state": (service_unit_state(TERMFILECHOOSER)
+                              if unit_state is None else unit_state),
+        # GTK 3 applications draw their own dialog unless the session tells them to use the portal, and the
+        # one file of Hyprland's that this plugin owns is where that is set.
+        "gtk_use_portal": "GTK_USE_PORTAL" in read_text(hypr_fragment(config)),
+    }
 
 
 def process_details(pid: str) -> dict[str, str]:
@@ -748,6 +864,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     service_file = bus_service_file()
     unit_file = service_unit_file(config)
     owner = file_manager_owner()
+    dialog = file_dialog_state(config)
 
     payload = {
         "version": VERSION,
@@ -776,6 +893,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         "bindings": str(fragment),
         "bindings_installed": fragment.exists(),
         "bindings_required": main.exists() and "yazi-bindings" in read_text(main),
+        "file_dialog": dialog,
+        "file_dialog_wired": (dialog["backend_present"] and dialog["named_backend"] == PORTAL_BACKEND
+                              and dialog["portal_definition_present"]),
     }
 
     if args.json:
@@ -824,6 +944,31 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         print("  the service unit: not installed — re-run install.sh; on a dbus-broker desktop a newly")
         print("    installed activation file is not something the bus can start until it restarts")
+    dialog = payload["file_dialog"]
+    if not dialog["backend_present"]:
+        print(f"file dialogs (an application asking for a file): not wired — no {TERMFILECHOOSER} backend"
+              f" (omarchy pkg aur add {TERMFILECHOOSER})")
+    else:
+        print(f"file dialogs (an application asking for a file): {dialog['backend']}")
+        if not dialog["portal_definition_present"]:
+            print(f"  its portal definition is missing ({dialog['portal_definition']}) — re-run install.sh")
+        named = dialog["named_backend"]
+        if named == PORTAL_BACKEND:
+            print(f"  {PORTAL_IFACE} -> {PORTAL_BACKEND} ({dialog['portals_conf']})")
+        elif named:
+            print(f"  {PORTAL_IFACE} is answered by {named}, not {PORTAL_BACKEND} — re-run install.sh")
+            print(f"  ({dialog['portals_conf']})")
+        else:
+            print(f"  nothing names a backend for {PORTAL_IFACE} — re-run install.sh")
+            print(f"  ({dialog['portals_conf']})")
+        if dialog["service_unit_installed"]:
+            print(f"  the backend unit: {dialog['service_unit_state'] or 'not running'}"
+                  f" ({dialog['service_unit']})")
+        else:
+            print("  the backend unit: not installed — re-run install.sh")
+        if not dialog["gtk_use_portal"]:
+            print("  GTK 3 applications will not ask the portal at all: re-run install.sh"
+                  " (GTK_USE_PORTAL lives in the bindings fragment)")
     print(f"keybindings: {'installed' if payload['bindings_installed'] else 'not installed'}"
           f"{'' if payload['bindings_required'] else ' and not required from hyprland.lua'}")
     return EXIT_OK

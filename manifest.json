@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "Maximilian-Maag.yazi",
   "name": "Yazi",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "author": "Maximilian-Maag",
   "license": "MIT",
-  "description": "Makes yazi the desktop's file manager, themed from the applied Omarchy theme: claims inode/directory for yazi's own desktop entry so xdg-open and every application's \"show in folder\" land there, points SUPER + SHIFT + F (and SUPER + ALT + SHIFT + F for the active terminal's directory) at it, and generates a yazi flavor from the live colors.toml — into a flavor of its own, so a theme change never touches the user's theme.toml beyond the one line that selects it.",
+  "description": "Makes yazi the desktop's file manager, themed from the applied Omarchy theme: claims inode/directory for yazi's own desktop entry so xdg-open and every application's \"show in folder\" land there, points SUPER + SHIFT + F (and SUPER + ALT + SHIFT + F for the active terminal's directory) at it, answers an application's file dialog with yazi through xdg-desktop-portal, and generates a yazi flavor from the live colors.toml — into a flavor of its own, so a theme change never touches the user's theme.toml beyond the one line that selects it.",
   "kinds": [
     "cli",
     "hyprland-module"
@@ -22,9 +22,10 @@
       "Generates ~/.config/yazi/flavors/omarchy.yazi/flavor.toml (a yazi flavor, which the user's theme.toml can still override style by style)",
       "Selects that flavor in ~/.config/yazi/theme.toml: created when absent, otherwise edited additively — a [flavor] naming another flavor is left alone (and reported) unless --force",
       "Claims only inode/directory for yazi.desktop: xdg-open, the file manager key and \"show in folder\" land in yazi, and nothing else about the desktop's mime types is touched",
-      "Hyprland bindings for SUPER + SHIFT + F and SUPER + ALT + SHIFT + F (the active terminal's directory)",
+      "Answers an application's \"Open…\" with yazi: points xdg-desktop-portal's FileChooser at xdg-desktop-portal-termfilechooser (the backend is a package, so the installer names the command rather than installing it), and sets GTK_USE_PORTAL so GTK 3 applications ask the portal at all",
+      "Hyprland bindings for SUPER + SHIFT + F and SUPER + ALT + SHIFT + F (the active terminal's directory), plus a float rule for the chooser window only",
       "theme-set hook regenerates the flavor on every theme change",
-      "status reports the applied theme, the generated flavor, which application opens a folder and whether the bindings are wired"
+      "status reports the applied theme, the generated flavor, which application opens a folder, who answers \"show in folder\", and whether a file dialog opens yazi"
     ]
   }
 }

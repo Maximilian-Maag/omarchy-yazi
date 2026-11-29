@@ -120,6 +120,52 @@ Two traps found the hard way, both worth keeping:
   imported *inside* `serve()`, so the rest of the file — the part with the decisions — stays testable under
   any interpreter.
 
+## Answering the dialog instead of the toolkit
+
+The fifth route looks like the others and is not. "Show in folder" is a bus call and "open this folder" is a
+mime type; "Open…" is neither. A toolkit that offers a file dialog asks
+`org.freedesktop.impl.portal.FileChooser` over the session bus, and the *portal backend* named for that
+interface is what draws the answer. Nothing about the application is consulted, so there is no per-application
+configuration to keep up to date and no toolkit to patch — one preference, one interface.
+
+`xdg-desktop-portal-termfilechooser` is such a backend, and its dialog is a terminal file manager program it
+launches with `--chooser-file`. That is the whole reason this route is short: the plugin owns the backend's
+config (which names yazi, and the wrapper the backend ships), the preference that selects it, and its unit.
+It owns no dialog code at all.
+
+Four decisions it would be easy to get wrong:
+
+- **The preference file is `hyprland-portals.conf`, not `portals.conf`.** The portal's own documentation names
+  `$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf`, and this plugin's first version wrote exactly that. It
+  is not read on 1.22: the *desktop-suffixed* name is searched in `$XDG_CONFIG_HOME`, and the generic name only
+  from `/etc/xdg`, `~/.local/share` and `/usr/share`. Measured with `G_MESSAGES_DEBUG=all` —
+  `Looking for portals configuration in '/home/…/.config/xdg-desktop-portal/hyprland-portals.conf'` — and
+  then `Using termfilechooser.portal for org.freedesktop.impl.portal.FileChooser (interface specific config)`.
+  Writing the documented name alone is a silent no-op, which is the worst kind. Details in
+  `docs/VERIFICATION.md`.
+- **The key goes inside `[preferred]`, and the file is the user's.** `portals.conf` is a real config file that
+  a desktop may already have (`default=gtk` here), so the installer rewrites it line by line — inserting the
+  key at the end of the section, before the next header — instead of appending at EOF, where the key would
+  belong to whatever section came last and do nothing. The uninstall removes exactly that line, and takes the
+  file with it only when nothing else is left in it.
+- **`GTK_USE_PORTAL=1` has to be set for GTK 3.** GTK 4 asks the portal; GTK 3 applications (Thunderbird,
+  and most of the older desktop) draw their own dialog and never reach a backend. It lives in the bindings
+  fragment rather than in `hyprland.lua` because the fragment is the file the installer already owns and
+  already removes — so the uninstall takes the variable away with it, instead of leaving a session-wide
+  setting pointing at a route that is gone.
+- **The chooser is given an app-id of its own.** The backend starts `TERMCMD`, so the plugin sets
+  `TERMCMD=xdg-terminal-exec --app-id=yazi-chooser`, and the fragment carries one window rule matching
+  `class ^yazi-chooser$` with Omarchy's `floating-window` tag. A dialog that opens tiled in the current
+  workspace is a dialog that pushes the application out of the way; a rule matching `foot` would also float
+  the yazi opened by keybinding, which is not a dialog and is tiled on purpose.
+
+The backend itself is a package, so the same rule as yazi applies: the installer names
+`omarchy pkg aur add xdg-desktop-portal-termfilechooser` and finishes everything else. It also looks in
+`~/.local/libexec` first, because the backend is a small C program and nothing about this route needs root —
+the machine this was developed on runs a build of its own. What it never does is write the preference with no
+backend behind it: a `portals.conf` naming a backend that is not installed takes the dialog away from every
+application rather than giving it to yazi.
+
 ## A flavor, not a `theme.toml`
 
 Yazi separates two things: a **flavor** (`flavors/<name>.yazi/flavor.toml`) is a ready-made theme, and the

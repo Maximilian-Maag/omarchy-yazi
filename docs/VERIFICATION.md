@@ -89,6 +89,34 @@ Each of these was read off the machine rather than assumed, and each one decides
 - **Nautilus stays installed.** Removing a package is the user's decision, not an installer's, and other
   parts of Omarchy still reference it. `status` prints whichever application currently answers for
   `inode/directory`, so the state is never guessed.
+- **`$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf` is not read; the desktop-suffixed name is.** The
+  portal's documentation lists the generic name under `$XDG_CONFIG_HOME`, and writing only that produced no
+  change at all — `xdg-desktop-portal` (1.22.1-2) kept using `gtk.portal` for `FileChooser`. With
+  `G_MESSAGES_DEBUG=all` the search order is visible: it tries
+  `…/.config/xdg-desktop-portal/hyprland-portals.conf` (finding it, because `XDG_CURRENT_DESKTOP=Hyprland`),
+  then falls back to `portals.conf` in `/etc/xdg`, `/home/…/.local/share`, `/usr/local/share` and
+  `/usr/share` — never in `$XDG_CONFIG_HOME`. With our key in `hyprland-portals.conf` the same log says
+  `Found 'termfilechooser' in configuration for org.freedesktop.impl.portal.FileChooser` and
+  `Using termfilechooser.portal … (interface specific config)`. Hence `PORTALS_CONF` in `install.sh` and
+  `PORTALS_CONF_NAME` in the CLI, and a regression test that pins the name.
+- **`GTK_USE_PORTAL=1` is what makes a GTK 3 application ask at all.** `zenity --file-selection` (GTK 3)
+  drew an `xdg-desktop-portal-gtk` dialog with the portal preference in place and the variable unset; with
+  the variable set it opened the yazi chooser. GTK 4 uses the portal without it. `hl.env` in the Hyprland
+  config reaches applications the compositor spawns (verified by reading `/proc/<pid>/environ` of a process
+  started through `hyprctl`'s dispatcher); `hyprctl setenv` does not, which is why the variable lives in the
+  fragment and not in a runtime call.
+- **`xdg-terminal-exec --app-id=…` is honoured, and it is what the float rule matches.** foot's desktop
+  entry supports `--app-id` (checked with `xdg-terminal-exec --print-cmd --app-id=yazi-chooser yazi`, which
+  prints `foot --app-id=yazi-chooser -e yazi`; `--title` is *not* supported and is swallowed into the
+  command, which is why the app-id is used and the title is not). The chooser window then appears as
+  `class=yazi-chooser`, 875×600 and floating under Omarchy's own `floating-window` tag, while the terminal
+  yazi is launched in stays `class=foot` and tiled.
+- **The route works end to end without a toolkit being touched.** `zenity --file-selection` started by the
+  compositor (so with `GTK_USE_PORTAL=1` inherited, no per-application environment) opened a floating
+  `yazi-chooser` window; pressing Enter on an entry wrote the path and zenity printed
+  `~/3d-models`. The backend's own log for that request:
+  `dbus: unknown option accept_label` / `modal` / `filters` — options it warns about and ignores, which is
+  how a request for a *file* still ends in a directory being openable in yazi.
 
 ## The live install, on this machine
 
@@ -99,7 +127,11 @@ Each of these was read off the machine rather than assumed, and each one decides
   the flavor generated from the applied theme, `hyprctl reload` run, and `omarchy-yazi status` printed at
   the end as the install's own report.
 - `omarchy-yazi status` after it: which theme is applied, whether the flavor is current, what opens a
-  folder, whether both bindings are wired.
+  folder, who answers "show in folder", where a file dialog comes from, whether both bindings are wired.
+- The portal backend on this machine is a build of `xdg-desktop-portal-termfilechooser` 1.5.0 in
+  `~/.local/libexec` (meson/ninja in a venv; the AUR package is the alternative). `install.sh` found it
+  there, wrote the portal definition into `~/.local/share/xdg-desktop-portal/portals` because `/usr/share`
+  has none, and `status` reports that path — which is the branch a packaged install would not exercise.
 
 ## What needs a person at the machine
 
@@ -120,7 +152,11 @@ One thing a script cannot honestly claim, plus one it can only half-check.
    `ShowItems: asked for 1 window(s)`, a window `org.omarchy.yazi` titled *Yazi: Downloads* appeared, and
    that `yazi`'s `/proc/<pid>/cwd` was the resolved directory. The service stayed `active` afterwards
    (`--idle-timeout 0`), so the name it owns is not a name a later request would hang on.
-3. **The keys reaching the launcher.** `SUPER + SHIFT + F` and `SUPER + ALT + SHIFT + F` after the
+3. **A *save* dialog finishing.** A `zenity --file-selection --save` request does open the chooser (the
+   window, the app-id and the float rule all verified), but writing a name into a file that does not exist
+   yet is the backend's "help file" path, and the selection was not completed by hand here. The open route
+   is measured end to end; the save route is measured up to the dialog.
+4. **The keys reaching the launcher.** `SUPER + SHIFT + F` and `SUPER + ALT + SHIFT + F` after the
    `hyprctl reload` the installer ran: yazi must appear in the home directory and in the active terminal's
    directory respectively. A binding only exists once the config has been loaded, and only a keypress
    exercises Hyprland's dispatcher end to end — the launcher's argv is pinned by the e2e suite, the

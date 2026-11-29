@@ -828,5 +828,130 @@ class PathCase(unittest.TestCase):
         self.assertEqual(yazi.theme_name(dir), "gone")
 
 
+class FileDialogCase(unittest.TestCase):
+    """The file-dialog route: what a `portals.conf` says, and which files decide "Open…"."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="omarchy-yazi-dialog-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.config = self.tmp / "config"
+        self.data = self.tmp / "data"
+
+    def test_the_preference_is_read_from_the_preferred_section(self):
+        text = ("[preferred]\ndefault=gtk\n"
+                f"{yazi.PORTAL_IFACE}={yazi.PORTAL_BACKEND}\n")
+        self.assertEqual(yazi.preferred_backend(text), yazi.PORTAL_BACKEND)
+
+    def test_a_key_outside_the_preferred_section_is_not_a_preference(self):
+        # `portals.conf` sections configure other things too; a key in one of them is not what the portal
+        # reads for this interface, and reporting it as one would make `status` say "wired" when it is not.
+        text = f"[other]\n{yazi.PORTAL_IFACE}={yazi.PORTAL_BACKEND}\n[preferred]\ndefault=gtk\n"
+        self.assertEqual(yazi.preferred_backend(text), "")
+
+    def test_a_commented_key_is_not_a_preference(self):
+        # `;` and `#` both start a comment in this format, and an install that has been taken back out leaves
+        # nothing but the header behind. A commented key still means "not chosen".
+        for comment in (";", "#"):
+            with self.subTest(comment=comment):
+                text = f"[preferred]\n{comment} {yazi.PREFERRED_KEY}\n"
+                self.assertEqual(yazi.preferred_backend(text), "")
+
+    def test_the_last_key_wins(self):
+        # A file naming the interface twice acts on the last line; `status` has to agree with what the
+        # portal would do, not with the first line it happens to read.
+        text = f"[preferred]\n{yazi.PREFERRED_KEY}\n{yazi.PORTAL_IFACE}=gtk\n"
+        self.assertEqual(yazi.preferred_backend(text), "gtk")
+
+    def test_whitespace_around_the_key_and_value_is_ignored(self):
+        text = f"[preferred]\n  {yazi.PORTAL_IFACE} = {yazi.PORTAL_BACKEND}  \n"
+        self.assertEqual(yazi.preferred_backend(text), yazi.PORTAL_BACKEND)
+
+    def test_a_default_entry_alone_answers_nothing(self):
+        # `default=gtk` is what an Omarchy machine already has; it says nothing about who answers a *file
+        # dialog*, so it must not be reported as this plugin's preference.
+        self.assertEqual(yazi.preferred_backend("[preferred]\ndefault=gtk\n"), "")
+
+    def test_the_file_is_the_desktop_suffixed_one(self):
+        # Measured: xdg-desktop-portal 1.22 reads `$XDG_CONFIG_HOME/xdg-desktop-portal/hyprland-portals.conf`
+        # and only looks for the generic `portals.conf` in /etc/xdg, ~/.local/share and /usr/share. Writing
+        # the documented name alone is silently ignored, so the name is pinned here.
+        self.assertEqual(yazi.portals_conf_path(self.config),
+                         self.config / "xdg-desktop-portal" / "hyprland-portals.conf")
+        self.assertIn("hyprland", yazi.PORTALS_CONF_NAME)
+
+    def test_the_backend_is_looked_for_in_the_documented_order(self):
+        # The override wins, then a build of the user's own (nothing here needs root), then the system.
+        found = self.tmp / "backend"
+        found.write_text("")
+        found.chmod(0o755)
+        env = {"OMARCHY_YAZI_TERMFILECHOOSER": str(found)}
+        self.assertEqual(yazi.termfilechooser_binary(env, home=self.tmp), str(found))
+
+    def test_a_missing_backend_answers_nothing(self):
+        self.assertEqual(yazi.termfilechooser_binary({}, home=self.tmp), "")
+
+    def test_a_backend_that_is_not_executable_is_not_a_backend(self):
+        not_executable = self.tmp / ".local" / "libexec" / yazi.TERMFILECHOOSER
+        not_executable.parent.mkdir(parents=True)
+        not_executable.write_text("")
+        not_executable.chmod(0o644)
+        self.assertEqual(yazi.termfilechooser_binary({}, home=self.tmp), "")
+
+    def _write_tree(self, *, preference=None, fragment=True):
+        conf = self.tmp / "config" / "xdg-desktop-portal" / "hyprland-portals.conf"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text(preference if preference is not None
+                        else f"[preferred]\n{yazi.PREFERRED_KEY}\n")
+        plugin_config = self.config / yazi.TERMFILECHOOSER / "config"
+        plugin_config.parent.mkdir(parents=True, exist_ok=True)
+        plugin_config.write_text(f"{yazi.MARKER}\n[filechooser]\ncmd=yazi-wrapper.sh\n")
+        portal = self.data / "xdg-desktop-portal" / "portals" / f"{yazi.PORTAL_BACKEND}.portal"
+        portal.parent.mkdir(parents=True, exist_ok=True)
+        portal.write_text(f"[portal]\nDBusName={yazi.PORTAL_BUS_NAME}\n")
+        activation = self.data / "dbus-1" / "services" / f"{yazi.PORTAL_BUS_NAME}.service"
+        activation.parent.mkdir(parents=True, exist_ok=True)
+        activation.write_text(f"{yazi.MARKER}\n[D-BUS Service]\nName={yazi.PORTAL_BUS_NAME}\n")
+        unit = self.config / "systemd" / "user" / f"{yazi.TERMFILECHOOSER}.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(f"{yazi.MARKER}\n[Unit]\nDescription=Portal service\n")
+        if not fragment:
+            return
+        fragment_path = self.config / "hypr" / "yazi-bindings.lua"
+        fragment_path.parent.mkdir(parents=True, exist_ok=True)
+        fragment_path.write_text('hl.env("GTK_USE_PORTAL", "1")\n')
+
+    def test_a_complete_install_is_reported_as_wired(self):
+        self._write_tree()
+        state = yazi.file_dialog_state(self.config, self.data, binary="/tmp/backend",
+                                       unit_state="active")
+        self.assertTrue(state["backend_present"])
+        self.assertEqual(state["named_backend"], yazi.PORTAL_BACKEND)
+        self.assertTrue(state["portal_definition_present"])
+        self.assertTrue(state["plugin_config_is_ours"])
+        self.assertTrue(state["activation_file_is_ours"])
+        self.assertTrue(state["service_unit_installed"])
+        self.assertEqual(state["service_unit_state"], "active")
+        self.assertTrue(state["gtk_use_portal"])
+
+    def test_a_file_without_the_preference_is_reported_as_not_naming_a_backend(self):
+        # The backend can be installed, running and defined — and still unused, because nothing names it.
+        self._write_tree(preference="[preferred]\ndefault=gtk\n")
+        state = yazi.file_dialog_state(self.config, self.data, binary="/tmp/backend", unit_state="active")
+        self.assertEqual(state["named_backend"], "")
+        self.assertTrue(state["backend_present"])
+
+    def test_a_fragment_without_the_variable_is_reported(self):
+        # GTK 3 applications would then never ask the portal, whatever the backend's state is.
+        self._write_tree(fragment=False)
+        state = yazi.file_dialog_state(self.config, self.data, binary="/tmp/backend", unit_state="active")
+        self.assertFalse(state["gtk_use_portal"])
+
+    def test_a_foreign_config_file_is_not_reported_as_ours(self):
+        self._write_tree()
+        (self.config / yazi.TERMFILECHOOSER / "config").write_text("[filechooser]\ncmd=lf\n")
+        state = yazi.file_dialog_state(self.config, self.data, binary="/tmp/backend", unit_state="active")
+        self.assertFalse(state["plugin_config_is_ours"])
+
+
 if __name__ == "__main__":
     unittest.main()
