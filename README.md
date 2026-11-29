@@ -20,6 +20,8 @@ application asking for a folder, and an application asking to *show* a file cann
   change. Your own `~/.config/yazi/theme.toml` is created only if absent and edited additively, and a
   flavor you chose yourself is never replaced behind your back.
 
+## Install and remove
+
 ```
 ./install.sh                      # CLI + launcher on PATH, xdg default, keybindings, hook, theme
 ./install.sh --uninstall          # removes exactly what it installed
@@ -34,12 +36,17 @@ per-user `xdg-mime` setting, and the bindings are one fragment plus one `require
 config. If `yazi` is not installed yet the installer says so and which command installs it, and finishes
 the rest.
 
-Requirements: yazi (`omarchy pkg add yazi`), and the desktop to be an Omarchy/Hyprland session for the
-keybindings. `xdg-terminal-exec` is what actually opens the terminal — it comes with Omarchy, and using it
-means a keypress and a double-clicked folder start yazi the same way.
+## Requirements
+
+- yazi (`omarchy pkg add yazi`).
+- An Omarchy/Hyprland session for the keybindings. `xdg-terminal-exec` is what
+  actually opens the terminal — it comes with Omarchy, and using it means a
+  keypress and a double-clicked folder start yazi the same way.
 
 Details, and the reasons behind them: `docs/DESIGN.md` (why a flavor rather than a theme file, why the
 user's `theme.toml` is treated so carefully), `docs/VERIFICATION.md` (what was verified, and what can
 only be verified by hand).
+
+## Licence
 
 MIT — see [LICENSE](LICENSE).
