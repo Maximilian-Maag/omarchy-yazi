@@ -15,3 +15,17 @@
 
 o.rebind("SUPER + SHIFT + F", "File manager", { omarchy = "yazi" })
 o.rebind("SUPER + ALT + SHIFT + F", "File manager (cwd)", { omarchy = "yazi --cwd" })
+
+-- The two halves of the file-dialog route that have nowhere else to live, kept here because this fragment
+-- is the one Hyprland file install.sh owns.
+--
+-- GTK_USE_PORTAL: an application's "Open…" only reaches xdg-desktop-portal (and so the terminal file
+-- chooser) if it asks the portal. GTK 4 asks; GTK 3 applications — Thunderbird, most of the older desktop
+-- — draw their own dialog unless this is set. It is set for the whole session rather than per application
+-- because the alternative is a list of applications, and the list is always out of date.
+--
+-- The float rule: the chooser runs yazi in a terminal started with `--app-id=yazi-chooser`, so this tag
+-- matches exactly the dialog window. Yazi opened by keybinding keeps Omarchy's terminal treatment and
+-- stays tiled; `floating-window` is Omarchy's own tag (float, centre, 875x600), not a size invented here.
+hl.env("GTK_USE_PORTAL", "1")
+o.window({ class = "^yazi-chooser$" }, { tag = "+floating-window" })

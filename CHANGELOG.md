@@ -2,6 +2,35 @@
 
 All notable changes to omarchy-yazi are documented here.
 
+## 0.2.0
+
+### Added
+
+- **An application's "Open…" opens yazi.** A file dialog is not a file manager: a GTK or Qt application asks
+  `xdg-desktop-portal` for `org.freedesktop.impl.portal.FileChooser`, and a portal *backend* draws the
+  answer. `install.sh` now points that one interface at
+  [`xdg-desktop-portal-termfilechooser`](https://github.com/hunkyburrito/xdg-desktop-portal-termfilechooser)
+  — a backend whose dialog is a terminal file manager — so "Open…" and "Save…" land in yazi while every
+  other portal interface keeps the backend it had. The backend is a package, so the installer names the
+  command (`omarchy pkg aur add xdg-desktop-portal-termfilechooser`) instead of installing it, and a build of
+  the user's own in `~/.local/libexec` is used when it is there.
+- **GTK 3 applications are told to ask the portal.** `GTK_USE_PORTAL=1` lives in the bindings fragment, the
+  one Hyprland file this plugin owns; without it GTK 3 apps (Thunderbird, and most of the older desktop)
+  draw their own dialog and never reach a backend at all. GTK 4 asks either way.
+- **The chooser floats, the file manager does not.** The backend's terminal is started with
+  `--app-id=yazi-chooser`, so one window rule catches exactly the dialog and gives it Omarchy's
+  `floating-window` treatment; yazi opened by keybinding stays tiled.
+- `status` reports the file-dialog route as five separate facts — backend, portal definition, the preference
+  naming it, the backend's unit, and `GTK_USE_PORTAL` — because each one has a different fix, and
+  `omarchy-yazi status --json` carries them as `file_dialog`.
+
+### Note
+
+- The preference goes into `~/.config/xdg-desktop-portal/hyprland-portals.conf`, not `portals.conf`: on
+  xdg-desktop-portal 1.22 the *desktop-suffixed* name is what is read from `$XDG_CONFIG_HOME`, and the
+  generic name is only searched from `/etc/xdg`, `~/.local/share` and `/usr/share`. Writing the documented
+  name alone silently does nothing — measured with `G_MESSAGES_DEBUG=all`, see `docs/VERIFICATION.md`.
+
 ## 0.1.2
 
 ### Fixed

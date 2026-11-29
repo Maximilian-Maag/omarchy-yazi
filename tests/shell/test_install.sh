@@ -120,6 +120,31 @@ run_install() {
 
 printf 'installer contract\n'
 
+# ── the file-dialog route: installed only when its backend is ─────────────────────────────────
+# The backend is a package, so the branch that matters most is the one without it: a portals.conf naming a
+# backend that is not installed would take the dialog away from every application rather than giving it to
+# yazi. Nothing of the route may be written in that case.
+out="$(run_install 2>&1)"
+check_contains "a missing backend is named rather than installed" \
+      "omarchy pkg aur add xdg-desktop-portal-termfilechooser" "$out"
+check "no portal preference is written without the backend" "no" \
+      "$([[ -f $CFG/xdg-desktop-portal/hyprland-portals.conf ]] && echo yes || echo no)"
+check "and no backend config either" "no" \
+      "$([[ -f $CFG/xdg-desktop-portal-termfilechooser/config ]] && echo yes || echo no)"
+
+# A build of the user's own in ~/.local/libexec is what this plugin supports instead of a package: creating
+# one is how the rest of the route becomes reachable in this throwaway HOME.
+FAKE_BACKEND="$HOME/.local/libexec/xdg-desktop-portal-termfilechooser"
+FAKE_WRAPPER="$HOME/.local/share/xdg-desktop-portal-termfilechooser/yazi-wrapper.sh"
+mkdir -p "$(dirname "$FAKE_BACKEND")" "$(dirname "$FAKE_WRAPPER")"
+printf '#!/bin/bash\nexit 0\n' > "$FAKE_BACKEND"
+chmod +x "$FAKE_BACKEND"
+printf '#!/bin/sh\n# the wrapper the backend ships\n' > "$FAKE_WRAPPER"
+
+# The run above claimed the folder mime type as well, which is what the first install is expected to do
+# below: the stub's state is put back so that assertion still measures the first claim.
+printf 'org.gnome.Nautilus.desktop\n' > "$MIME_STATE"
+
 out="$(run_install 2>&1)"; code=$?
 check "installing succeeds" "0" "$code"
 check "the CLI is linked into the user bin directory" "$REPO/bin/omarchy-yazi" \
@@ -295,6 +320,85 @@ check "and left untouched" 'dark = "catppuccin-mocha"' \
 out="$(run_install 2>&1)"
 check_contains "an installed yazi is reported with its version" "yazi 26.9.1" "$out"
 
+# ── the file-dialog route, with a backend in place ─────────────────────────────────────────────
+# The pieces an application's "Open…" needs, in the order they are written: the backend's own config (which
+# names yazi and the terminal), its activation file, its unit, and the preference that makes the portal
+# choose it for that one interface.
+TF_CONFIG="$CFG/xdg-desktop-portal-termfilechooser/config"
+TF_SERVICE="$DATA/dbus-1/services/org.freedesktop.impl.portal.desktop.termfilechooser.service"
+TF_UNIT="$CFG/systemd/user/xdg-desktop-portal-termfilechooser.service"
+PORTALS_CONF="$CFG/xdg-desktop-portal/hyprland-portals.conf"
+out="$(run_install 2>&1)"
+check_contains "the route is reported as installed" "file dialogs are answered by $FAKE_BACKEND" "$out"
+check "the backend's config is written, marked as ours" "$MARKER_LINE" "$(head -1 "$TF_CONFIG")"
+check "it names the wrapper the backend ships rather than a copy" "1" \
+      "$(grep -c "^cmd=$FAKE_WRAPPER$" "$TF_CONFIG")"
+check "it starts the dialog with an app-id of its own" "1" \
+      "$(grep -c '^env=TERMCMD=xdg-terminal-exec --app-id=yazi-chooser$' "$TF_CONFIG")"
+check_contains "the activation file spawns the backend the install found" "Exec=$FAKE_BACKEND" \
+      "$(cat "$TF_SERVICE")"
+check "the backend's unit keeps the name owned from the session's start" "1" \
+      "$(grep -c '^WantedBy=graphical-session.target$' "$TF_UNIT")"
+check "and runs the same binary" "1" "$(grep -c "^ExecStart=$FAKE_BACKEND$" "$TF_UNIT")"
+check "the preference names the backend for the one interface" "1" \
+      "$(grep -c '^org.freedesktop.impl.portal.FileChooser=termfilechooser$' "$PORTALS_CONF")"
+check_contains "under the section the portal reads" "[preferred]" "$(cat "$PORTALS_CONF")"
+check_contains "the backend's unit is enabled" \
+      "systemctl --user enable --now xdg-desktop-portal-termfilechooser.service" "$(cat "$LOG")"
+check_contains "and the portal is restarted, so the preference is read now" \
+      "systemctl --user restart xdg-desktop-portal.service" "$(cat "$LOG")"
+check_contains "status says where a file dialog comes from" \
+      "file dialogs (an application asking for a file): $FAKE_BACKEND" "$out"
+
+# Re-running is an update: the preference is one line, not one more line each time.
+run_install >/dev/null 2>&1
+check "re-running does not add a second preference" "1" \
+      "$(grep -c '^org.freedesktop.impl.portal.FileChooser=termfilechooser$' "$PORTALS_CONF")"
+
+# The file an Omarchy machine already has: our key goes in, every other line stays, and the section matters.
+printf '[preferred]\ndefault=gtk\n' > "$PORTALS_CONF"
+out="$(run_install 2>&1)"
+check_contains "an existing portals.conf keeps what it had" "default=gtk" "$(cat "$PORTALS_CONF")"
+check "and gains exactly one key" "1" \
+      "$(grep -c '^org.freedesktop.impl.portal.FileChooser=termfilechooser$' "$PORTALS_CONF")"
+check_contains "the install says it edited rather than replaced" \
+      "added org.freedesktop.impl.portal.FileChooser=termfilechooser" "$out"
+
+# A key appended at the end of a file whose `[preferred]` section is followed by another one would be read as
+# a key of *that* section — i.e. a preference that does nothing.
+printf '[preferred]\ndefault=gtk\n[other]\nkey=value\n' > "$PORTALS_CONF"
+run_install >/dev/null 2>&1
+check "the key lands inside the preferred section, not after the next one" "yes" \
+      "$(awk '/^\[other\]/{exit} /^org\.freedesktop\.impl\.portal\.FileChooser=termfilechooser$/{found=1}
+               END{if (found) print "yes"}' "$PORTALS_CONF")"
+check "and the other section is still there" "1" "$(grep -c '^key=value$' "$PORTALS_CONF")"
+
+# A config file somebody else wrote is not ours to replace: it may be a different terminal file manager, and
+# overwriting it would be the plugin deciding which dialog the user gets.
+printf '[filechooser]\ncmd=lf-wrapper.sh\n' > "$TF_CONFIG"
+out="$(run_install 2>&1)"
+check_contains "a foreign backend config is left alone" "is not ours" "$out"
+check "and it is untouched" "1" "$(grep -c '^cmd=lf-wrapper.sh$' "$TF_CONFIG")"
+
+# "Ours" is the marker on the *first* line here too — the rule the other files follow. A config that merely
+# mentions it further down belongs to somebody else's setup, and replacing it would change which dialog the
+# user gets.
+printf '[filechooser]\n%s\ncmd=lf-wrapper.sh\n' "$MARKER_LINE" > "$TF_CONFIG"
+out="$(run_install 2>&1)"
+check_contains "a marker that is not on the first line does not make the config ours" "is not ours" "$out"
+check "and that file is untouched too" "1" "$(grep -c '^cmd=lf-wrapper.sh$' "$TF_CONFIG")"
+rm -f "$TF_CONFIG"
+run_install >/dev/null 2>&1
+
+# A file with no trailing newline (an editor's choice, not ours) must keep its last line: a line-by-line
+# rewrite that stops at the unterminated line would silently drop it.
+printf '[preferred]\ndefault=gtk' > "$PORTALS_CONF"
+run_install >/dev/null 2>&1
+check "a portals.conf without a trailing newline keeps its last line" "1" \
+      "$(grep -c '^default=gtk$' "$PORTALS_CONF")"
+check "and still gains the preference" "1" \
+      "$(grep -c '^org.freedesktop.impl.portal.FileChooser=termfilechooser$' "$PORTALS_CONF")"
+
 # ── uninstall ───────────────────────────────────────────────────────────────────────────────────
 printf -- '-- my own hyprland.lua\nhl.monitor({ output = "eDP-1" })\n' > "$CFG/hypr/hyprland.lua"
 run_install >/dev/null 2>&1
@@ -320,6 +424,14 @@ check "our service unit is gone" "no" \
       "$([[ -e $CFG/systemd/user/omarchy-yazi-filemanager1.service ]] && echo yes || echo no)"
 check_contains "and systemd was told to stop it" \
       "systemctl --user disable --now omarchy-yazi-filemanager1.service" "$(cat "$LOG")"
+check "the portal preference is taken back out" "0" \
+      "$(grep -c 'FileChooser=termfilechooser' "$PORTALS_CONF" 2>/dev/null || true)"
+check_contains "while the user's own line in that file survives" "default=gtk" "$(cat "$PORTALS_CONF")"
+check "our backend unit is gone" "no" "$([[ -e $TF_UNIT ]] && echo yes || echo no)"
+check "our activation file for the backend is gone" "no" "$([[ -e $TF_SERVICE ]] && echo yes || echo no)"
+check "our backend config is gone" "no" "$([[ -e $TF_CONFIG ]] && echo yes || echo no)"
+check_contains "and the backend itself is left where it is, with the command that removes it" \
+      "omarchy pkg drop xdg-desktop-portal-termfilechooser" "$out"
 
 # …and this one too: a unit that merely mentions the marker is not ours to remove.
 printf '[Unit]\n%s\nDescription=somebody else\n' "$MARKER_LINE" > "$CFG/systemd/user/omarchy-yazi-filemanager1.service"
@@ -447,6 +559,25 @@ check "uninstalling with no theme.toml still succeeds" "0" "$code"
 check_absent "and no complaint about a file that does not exist leaks out" "No such file" "$out"
 check_absent "and it does not claim a selection it cannot read" "still selects the flavor" "$out"
 rm -f "$BIN/omarchy-yazi"
+
+# A portals.conf we are not named in is not ours to tidy away: an uninstall must not delete a file it never
+# wrote, even one that holds nothing but an empty section.
+printf '[preferred]\n' > "$PORTALS_CONF"
+out="$(run_install --uninstall 2>&1)"
+check "a portals.conf without our key survives an uninstall" "yes" \
+      "$([[ -e $PORTALS_CONF ]] && echo yes || echo no)"
+check_absent "and the uninstall does not claim to have removed it" "removed $PORTALS_CONF" "$out"
+
+# A preference written into a file that did not exist is one the uninstall takes the whole file for: an empty
+# `[preferred]` header left behind would be litter this plugin put in the user's config directory.
+rm -f "$PORTALS_CONF"
+run_install >/dev/null 2>&1
+check "a created portals.conf holds the preference" "1" \
+      "$(grep -c 'FileChooser=termfilechooser' "$PORTALS_CONF")"
+out="$(run_install --uninstall 2>&1)"
+check "and a file created for it alone is removed again" "no" \
+      "$([[ -e $PORTALS_CONF ]] && echo yes || echo no)"
+check_contains "the removal says so" "removed $PORTALS_CONF" "$out"
 
 printf 'installer contract: %d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))

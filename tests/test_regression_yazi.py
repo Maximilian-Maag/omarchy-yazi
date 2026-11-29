@@ -139,6 +139,20 @@ class BindingsCase(unittest.TestCase):
         self.assertNotIn("/home/", self.body)
         self.assertNotIn("/Work/", self.body)
 
+    def test_it_turns_the_portal_on_for_the_applications_that_do_not_ask_it(self):
+        # GTK 3 applications draw their own dialog unless the session sets this, and a dialog drawn by the
+        # toolkit never reaches a portal backend. It lives in this fragment because that is the one Hyprland
+        # file install.sh owns — and it goes away with it on uninstall.
+        self.assertIn('hl.env("GTK_USE_PORTAL", "1")', self.body)
+
+    def test_only_the_chooser_window_gets_the_dialog_treatment(self):
+        # The chooser is started with `--app-id=yazi-chooser` (install.sh's TERMCMD), so this rule catches it
+        # and nothing else: yazi opened by keybinding keeps Omarchy's terminal handling and stays tiled.
+        self.assertIn('o.window({ class = "^yazi-chooser$" }', self.body)
+        self.assertIn("--app-id=yazi-chooser", code_only(INSTALL),
+                      "the rule matches an app-id the chooser is never started with")
+        self.assertNotIn('class = "^foot$"', self.body)
+
 
 class LauncherCase(unittest.TestCase):
     def setUp(self):
@@ -326,6 +340,38 @@ class InstallerCase(unittest.TestCase):
         # The plugin says which command installs the package instead of taking the decision (and the root)
         # for the user.
         self.assertIn("omarchy pkg add yazi", self.body)
+
+    def test_the_file_dialog_route_names_the_spec_s_and_the_backend_s_strings(self):
+        # The interface, the backend and its bus name are not ours to invent: they are what applications ask
+        # for and what the backend answers on. `status` reports against the same strings, so a drift in either
+        # file is a route that stops answering without saying so.
+        self.assertIn('PORTAL_IFACE="org.freedesktop.impl.portal.FileChooser"', self.body)
+        self.assertIn('PORTAL_BACKEND="termfilechooser"', self.body)
+        self.assertIn('PORTAL_BUS_NAME="org.freedesktop.impl.portal.desktop.termfilechooser"', self.body)
+
+    def test_the_preference_goes_into_the_file_the_portal_actually_reads(self):
+        # Measured, not assumed: the documented `portals.conf` in $XDG_CONFIG_HOME is *not* read on 1.22 —
+        # only the desktop-suffixed name is. Writing the documented one alone would be a silent no-op.
+        self.assertIn('PORTALS_CONF="$CONFIG_DIR/xdg-desktop-portal/hyprland-portals.conf"', self.body)
+        self.assertNotIn('xdg-desktop-portal/portals.conf"', self.body)
+
+    def test_it_names_the_backend_package_but_never_installs_it(self):
+        # Same rule as yazi itself: the backend is a package, so the installer says the command and carries on.
+        # A `warn` line is a message; anything else would be the installer taking the decision (and the root).
+        lines = [line for line in text(INSTALL).splitlines() if "pkg aur add" in line]
+        self.assertTrue(lines, "the installer never names the command that installs the backend")
+        for line in lines:
+            self.assertTrue(line.lstrip().startswith("warn"), f"an install, not a message: {line.strip()}")
+
+    def test_a_missing_backend_does_not_leave_half_a_route_behind(self):
+        # The installer's own `warn` branch for a missing backend is the one the shell suite exercises in a
+        # throwaway HOME (tests/shell/test_install.sh, "no backend" case): an install without the backend
+        # must not write a portals.conf naming a backend that is not there. What is pinned here is the shape
+        # that makes it possible — one gate, before anything of the route is written.
+        gate = self.body.index('if [[ -z $TERMFILECHOOSER_BIN ]]; then')
+        for writing in ('add_portal_preference "$PORTALS_CONF"', '> "$TF_SERVICE"', '> "$TF_UNIT"',
+                        '> "$TF_CONFIG"'):
+            self.assertGreater(self.body.index(writing), gate, f"{writing} is written outside the gate")
 
 
 class HookCase(unittest.TestCase):

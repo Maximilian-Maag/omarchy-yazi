@@ -36,6 +36,23 @@ MIME="inode/directory"
 ENTRY="yazi.desktop"
 BUS_NAME="org.freedesktop.FileManager1"
 
+# The file-dialog route: applications ask xdg-desktop-portal for a file, and the answer is a portal
+# *backend* whose dialog is a terminal file manager. Names here are the ones the spec and the backend use,
+# not names of ours — `status` reports against exactly these strings.
+TERMFILECHOOSER="xdg-desktop-portal-termfilechooser"
+PORTAL_IFACE="org.freedesktop.impl.portal.FileChooser"
+PORTAL_BACKEND="termfilechooser"
+PORTAL_BUS_NAME="org.freedesktop.impl.portal.desktop.termfilechooser"
+PREFERRED_KEY="$PORTAL_IFACE=$PORTAL_BACKEND"
+PORTALS_CONF="$CONFIG_DIR/xdg-desktop-portal/hyprland-portals.conf"
+TF_CONFIG_DIR="$CONFIG_DIR/$TERMFILECHOOSER"
+TF_CONFIG="$TF_CONFIG_DIR/config"
+TF_WRAPPER="$TF_CONFIG_DIR/yazi-wrapper.sh"
+TF_PORTAL="$DATA_HOME/xdg-desktop-portal/portals/$PORTAL_BACKEND.portal"
+TF_SERVICE="$DATA_HOME/dbus-1/services/$PORTAL_BUS_NAME.service"
+TF_UNIT="$UNIT_DIR/$TERMFILECHOOSER.service"
+TERMCMD="xdg-terminal-exec --app-id=yazi-chooser"
+
 say() { printf '  %s\n' "$1"; }
 warn() { printf 'WARNING: %s\n' "$1" >&2; }
 
@@ -58,6 +75,111 @@ unlink_ours() {  # unlink_ours <path> <source it must point at>
     say "removed $dest"
   elif [[ -e $dest ]]; then
     warn "$dest is not a link into this checkout — left alone."
+  fi
+}
+
+is_ours() {  # is_ours <file> — this plugin writes its marker on the first line of every file it owns
+  [[ -f $1 ]] && head -1 "$1" | grep -qF "$MARKER"
+}
+
+remove_ours() {  # remove_ours <file> — delete only a file this plugin wrote, and say when it did not
+  local file="$1"
+  if is_ours "$file"; then
+    rm -f "$file"
+    say "removed $file"
+  elif [[ -f $file ]]; then
+    warn "$file is not ours — left alone."
+  fi
+}
+
+find_termfilechooser() {
+  # Where the portal backend is, in the order this desktop would find it: an explicit override, a build of
+  # the user's own (nothing here needs root), then the two system prefixes.
+  local candidate
+  for candidate in "${OMARCHY_YAZI_TERMFILECHOOSER:-}" \
+                   "$HOME/.local/libexec/$TERMFILECHOOSER" \
+                   "/usr/local/libexec/$TERMFILECHOOSER" \
+                   "/usr/libexec/$TERMFILECHOOSER"; do
+    if [[ -n $candidate && -x $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 0
+}
+
+find_wrapper() {  # find_wrapper <backend binary> — the yazi wrapper that ships with the backend
+  local bin="$1" candidate
+  for candidate in "$TF_WRAPPER" \
+                   "$(dirname "$(dirname "$bin")")/share/$TERMFILECHOOSER/yazi-wrapper.sh" \
+                   "/usr/local/share/$TERMFILECHOOSER/yazi-wrapper.sh" \
+                   "/usr/share/$TERMFILECHOOSER/yazi-wrapper.sh"; do
+    if [[ -n $candidate && -f $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 0
+}
+
+add_portal_preference() {  # add_portal_preference <portals.conf> <key>
+  # The preference has to go *inside* `[preferred]`, and the file may already be the user's, so the whole
+  # file is rewritten line by line rather than with `sed -i`: our key is inserted at the end of the section
+  # (before the next header, or at EOF) and every other byte stays as it was.
+  local file="$1" key="$2" line kept saw_preferred=0 inserted=0
+  if [[ ! -f $file ]]; then
+    mkdir -p "$(dirname "$file")"
+    printf '[preferred]\n%s\n' "$key" > "$file"
+    say "created $file, naming $PORTAL_BACKEND for $PORTAL_IFACE"
+    return 0
+  fi
+  if grep -qxF "$key" "$file"; then
+    say "$file already names $PORTAL_BACKEND for $PORTAL_IFACE."
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  kept="$(mktemp)"
+  while IFS= read -r line || [[ -n $line ]]; do
+    if (( inserted == 0 )) && (( saw_preferred == 1 )) && [[ $line == \[* ]]; then
+      printf '%s\n' "$key"
+      inserted=1
+    fi
+    printf '%s\n' "$line"
+    if [[ $line == '[preferred]' || $line == '[preferred] '* ]]; then
+      saw_preferred=1
+    fi
+  done < "$file" > "$kept"
+  if (( inserted == 0 )); then
+    if (( saw_preferred == 1 )); then
+      printf '%s\n' "$key" >> "$kept"
+    else
+      printf '\n[preferred]\n%s\n' "$key" >> "$kept"
+    fi
+  fi
+  mv "$kept" "$file"
+  say "added $PORTAL_IFACE=$PORTAL_BACKEND to $file"
+}
+
+remove_portal_preference() {  # remove_portal_preference <portals.conf> <key>
+  local file="$1" key="$2" line kept
+  if [[ ! -f $file ]] || ! grep -qxF "$key" "$file"; then
+    return 0
+  fi
+  kept="$(mktemp)"
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line == $key ]]; then
+      continue
+    fi
+    printf '%s\n' "$line"
+  done < "$file" > "$kept"
+  # A file that holds nothing but the section header we needed (and blank lines) was created by this script
+  # for this one key: leaving an empty `[preferred]` behind would be litter in the user's config directory.
+  if grep -qvE '^\[preferred\]$|^$' "$kept"; then
+    mv "$kept" "$file"
+    say "took $PORTAL_IFACE=$PORTAL_BACKEND back out of $file"
+  else
+    rm -f "$kept" "$file"
+    say "removed $file (it held nothing but our preference)"
   fi
 }
 
@@ -128,6 +250,31 @@ uninstall() {
   if command -v omarchy >/dev/null && [[ -f $CONFIG_DIR/omarchy/hooks/theme-set.d/yazi-theme-set ]]; then
     rm -f "$CONFIG_DIR/omarchy/hooks/theme-set.d/yazi-theme-set"
     say "removed the theme-set hook"
+  fi
+
+  # The file-dialog route, in the order it matters: the preference first (so the portal stops choosing the
+  # backend), then the backend's own wiring. The backend package itself is left installed — this script did
+  # not install it, and removing a package is the user's call, exactly as it is for yazi.
+  remove_portal_preference "$PORTALS_CONF" "$PREFERRED_KEY"
+  if is_ours "$TF_UNIT"; then
+    if command -v systemctl >/dev/null; then
+      systemctl --user disable --now "$TERMFILECHOOSER.service" >/dev/null 2>&1 || true
+    fi
+    rm -f "$TF_UNIT"
+    say "removed $TF_UNIT"
+    command -v systemctl >/dev/null && systemctl --user daemon-reload >/dev/null 2>&1
+  elif [[ -f $TF_UNIT ]]; then
+    warn "$TF_UNIT is not ours — left alone."
+  fi
+  remove_ours "$TF_SERVICE"
+  remove_ours "$TF_PORTAL"
+  remove_ours "$TF_CONFIG"
+  if command -v systemctl >/dev/null; then
+    systemctl --user restart xdg-desktop-portal.service >/dev/null 2>&1 || true
+  fi
+  if [[ -n $(find_termfilechooser) ]]; then
+    say "the $TERMFILECHOOSER backend is still installed — file dialogs are the toolkit's own again,"
+    say "because no interface names it; remove the package with:  omarchy pkg drop $TERMFILECHOOSER"
   fi
 
   flavor_dir="$CONFIG_DIR/yazi/flavors/omarchy.yazi"
@@ -282,17 +429,125 @@ else
   warn "$HYPR_MAIN not found — add by hand: $REQUIRE_LINE"
 fi
 
-# ── 9. The theme-set hook ─────────────────────────────────────────────────────────────────────
+# ── 9. File dialogs: an application asking for a file gets yazi ────────────────────────────────
+# "Open…" and "Save…" in a GTK or Qt application do not call a file manager: they ask xdg-desktop-portal
+# for org.freedesktop.impl.portal.FileChooser, and the *portal backend* names the program that draws the
+# answer. xdg-desktop-portal-termfilechooser is a backend whose dialog is a terminal file manager, so
+# pointing that one interface at it is the whole integration — no toolkit is patched, and an application
+# that draws its own dialog (Qt with the gtk3 platform theme, a browser's built-in picker) is untouched.
+#
+# The backend is a package, like yazi itself: when it is missing this says the command and skips the route
+# rather than writing half of it.
+TERMFILECHOOSER_BIN="$(find_termfilechooser)"
+if [[ -z $TERMFILECHOOSER_BIN ]]; then
+  warn "no $TERMFILECHOOSER backend found — file dialogs keep drawing their own dialog."
+  warn "  For yazi in every \"Open…\":  omarchy pkg aur add $TERMFILECHOOSER"
+  warn "  (a user-local build in ~/.local/libexec/$TERMFILECHOOSER is used when it is there)"
+else
+  say "file dialogs are answered by $TERMFILECHOOSER_BIN"
+
+  # The backend's own wrapper is what turns a terminal into a dialog: it passes --chooser-file and the
+  # suggested path. Ours never copies it — the config only names where it is.
+  WRAPPER="$(find_wrapper "$TERMFILECHOOSER_BIN")"
+  if [[ -z $WRAPPER ]]; then
+    WRAPPER="yazi-wrapper.sh"
+    warn "no yazi-wrapper.sh next to $TERMFILECHOOSER_BIN — the config names it by PATH; file dialogs may fail"
+  fi
+  if [[ -f $TF_CONFIG ]] && ! is_ours "$TF_CONFIG"; then
+    warn "$TF_CONFIG exists and is not ours — left alone, so file dialogs keep whatever it configures."
+  else
+    mkdir -p "$TF_CONFIG_DIR"
+    # `$HOME` is literal: the backend expands it, so the file stays valid if the user moves their home.
+    {
+      printf '%s\n' "$MARKER"
+      printf '# yazi is the dialog. The terminal is started with an app-id of its own so the compositor can\n'
+      printf '# float it like any other dialog, while yazi opened by keybinding stays tiled.\n'
+      printf '[filechooser]\n'
+      printf 'cmd=%s\n' "$WRAPPER"
+      printf 'default_dir=$HOME\n'
+      printf 'env=TERMCMD=%s\n' "$TERMCMD"
+      printf 'open_mode=suggested\n'
+      printf 'save_mode=suggested\n'
+    } > "$TF_CONFIG"
+    say "wrote $TF_CONFIG (yazi via $TERMCMD)"
+  fi
+
+  # The portal definition. A packaged backend already ships one in /usr/share; a build of the user's own
+  # does not, and xdg-desktop-portal only looks a backend up by this file.
+  if [[ -f /usr/share/xdg-desktop-portal/portals/$PORTAL_BACKEND.portal ]]; then
+    say "the backend's portal definition is the system's (/usr/share/xdg-desktop-portal/portals)."
+  elif [[ -f $TF_PORTAL ]] && ! is_ours "$TF_PORTAL"; then
+    warn "$TF_PORTAL exists and is not ours — left alone."
+  else
+    mkdir -p "$(dirname "$TF_PORTAL")"
+    printf '%s\n[portal]\nDBusName=%s\nInterfaces=%s;\nUseIn=Hyprland\n' \
+      "$MARKER" "$PORTAL_BUS_NAME" "$PORTAL_IFACE" > "$TF_PORTAL"
+    say "installed $TF_PORTAL"
+  fi
+
+  # Activation file and user unit, the same pair as the file-manager service: the file lets the session bus
+  # start the backend on demand, the unit keeps the name owned from the session's start (on dbus-broker a
+  # newly installed activation file is not something the bus can start until it restarts).
+  mkdir -p "$(dirname "$TF_SERVICE")"
+  if [[ -f $TF_SERVICE ]] && ! is_ours "$TF_SERVICE"; then
+    warn "$TF_SERVICE exists and is not ours — left alone."
+  else
+    printf '%s\n[D-BUS Service]\nName=%s\nExec=%s\n' \
+      "$MARKER" "$PORTAL_BUS_NAME" "$TERMFILECHOOSER_BIN" > "$TF_SERVICE"
+    say "installed the backend's activation file: $PORTAL_BUS_NAME"
+  fi
+  mkdir -p "$UNIT_DIR"
+  if [[ -f $TF_UNIT ]] && ! is_ours "$TF_UNIT"; then
+    warn "$TF_UNIT exists and is not ours — left alone."
+  else
+    {
+      printf '%s\n' "$MARKER"
+      printf '[Unit]\nDescription=Portal service (terminal file chooser)\n'
+      printf 'PartOf=graphical-session.target\nAfter=graphical-session.target\n\n'
+      printf '[Service]\nType=dbus\nBusName=%s\nExecStart=%s\n' \
+        "$PORTAL_BUS_NAME" "$TERMFILECHOOSER_BIN"
+      printf 'Restart=on-failure\nSlice=session.slice\n\n[Install]\nWantedBy=graphical-session.target\n'
+    } > "$TF_UNIT"
+    say "installed $TF_UNIT"
+  fi
+  if command -v systemctl >/dev/null; then
+    if systemctl --user daemon-reload >/dev/null 2>&1 \
+       && systemctl --user enable --now "$TERMFILECHOOSER.service" >/dev/null 2>&1; then
+      say "enabled $TERMFILECHOOSER.service ($(systemctl --user is-active "$TERMFILECHOOSER.service" 2>/dev/null))."
+    else
+      warn "could not enable $TERMFILECHOOSER.service — start it by hand:"
+      warn "  systemctl --user enable --now $TERMFILECHOOSER.service"
+    fi
+  fi
+
+  # …and the preference that makes xdg-desktop-portal choose this backend for FileChooser. Its own docs name
+  # `$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf`, but 1.22 searches the *desktop-suffixed* name there
+  # first and only falls back to the generic one from /etc/xdg, ~/.local/share and /usr/share — measured,
+  # see docs/VERIFICATION.md. Writing hyprland-portals.conf is what actually takes effect on this desktop.
+  add_portal_preference "$PORTALS_CONF" "$PREFERRED_KEY"
+  if command -v systemctl >/dev/null; then
+    systemctl --user restart xdg-desktop-portal.service >/dev/null 2>&1 \
+      && say "restarted xdg-desktop-portal, so the preference is read now." \
+      || warn "could not restart xdg-desktop-portal — the preference is read at its next start."
+  fi
+  if grep -qF 'GTK_USE_PORTAL' "$FRAGMENT" 2>/dev/null; then
+    say "GTK applications are sent through the portal (GTK_USE_PORTAL, set by the bindings fragment)."
+  else
+    warn "$FRAGMENT does not set GTK_USE_PORTAL — GTK 3 applications will keep drawing their own dialog."
+  fi
+fi
+
+# ── 10. The theme-set hook ────────────────────────────────────────────────────────────────────
 chmod +x "$PLUGIN_DIR/hooks/yazi-theme-set"
 if command -v omarchy >/dev/null 2>&1; then
   omarchy hook install theme-set "$PLUGIN_DIR/hooks/yazi-theme-set"
   say "installed the theme-set hook (as yazi-theme-set)."
 fi
 
-# ── 10. Theme yazi now ─────────────────────────────────────────────────────────────────────────
+# ── 11. Theme yazi now ─────────────────────────────────────────────────────────────────────────
 "$BIN_SRC" theme || warn "could not generate the flavor yet — run 'omarchy-yazi theme'"
 
-# ── 11. Reload Hyprland ───────────────────────────────────────────────────────────────────────
+# ── 12. Reload Hyprland ───────────────────────────────────────────────────────────────────────
 # A binding exists only once the config is loaded, so an install that skipped this would leave the user
 # pressing a key that does nothing until their next login. Re-running the config is what Omarchy's own
 # installer does for the same reason.
@@ -301,11 +556,12 @@ if command -v hyprctl >/dev/null 2>&1; then
     || warn "hyprctl reload failed — run it yourself for the keybinding to take effect."
 fi
 
-# ── 12. Verify, and say what could not be verified ─────────────────────────────────────────────
+# ── 13. Verify, and say what could not be verified ─────────────────────────────────────────────
 echo ""
 "$BIN_SRC" status || warn "status failed — the install is incomplete."
 echo ""
 echo "Try:    SUPER + SHIFT + F            (yazi in the home directory)
         SUPER + ALT + SHIFT + F      (yazi in the active terminal's directory)
         xdg-open ~/Downloads         (an application asking for a folder)
-        omarchy-yazi-filemanager1 --once "file://$HOME/Downloads"   (a caller asking to show a file)"
+        omarchy-yazi-filemanager1 --once "file://$HOME/Downloads"   (a caller asking to show a file)
+        zenity --file-selection      (an application asking for a file: yazi's own dialog)"
