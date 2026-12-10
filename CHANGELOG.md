@@ -10,8 +10,8 @@ All notable changes to omarchy-yazi are documented here.
   foreground, and the launcher `exec`s `uwsm-app`, which stays for the app's lifetime — so a caller that
   waits for the command it ran waited for yazi to be closed. `xdg-open`'s generic path is exactly that: it
   runs an entry's `Exec` with `env "$command" "$@"` and waits, because it assumes a file manager that
-  daemonises the way Nautilus does. Measured here with the installed entry: `timeout 10 xdg-open
-  ~/Dokumente` returned 124 while the window was open. The entry now passes `--detach`, which hands over to
+  daemonises the way Nautilus does. Measured here with the installed entry, while the home folder was
+  still `~/Dokumente`: `timeout 10 xdg-open ~/Dokumente` returned 124 while the window was open. The entry now passes `--detach`, which hands over to
   a copy of the launcher in a session of its own and returns at once. The keybinding needed nothing (the
   compositor does not wait), and `gio open` and the bus service were already non-blocking.
 

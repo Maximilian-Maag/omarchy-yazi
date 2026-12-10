@@ -136,7 +136,8 @@ check_contains "and the home directory is opened instead" "--dir=$HOME_DIR" \
 check_contains "with the reason on stderr, not in the desktop's face" "$TMP/no-such-dir" "$err"
 
 # A caller that waits for the command it ran must not wait for the *window*: xdg-open's generic path runs
-# an entry's Exec with `env` and waits (measured on this machine: `timeout 10 xdg-open ~/Dokumente` returned
+# an entry's Exec with `env` and waits (measured on this machine, while the home folder was still
+# ~/Dokumente: `timeout 10 xdg-open ~/Dokumente` returned
 # 124 while the window was open), and it assumes a file manager that daemonises the way Nautilus does. The
 # entry therefore passes --detach, and the terminal here takes long enough that waiting for it is visible.
 stub xdg-terminal-exec 'sleep 2'

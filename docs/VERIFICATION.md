@@ -30,8 +30,10 @@ Each of these was read off the machine rather than assumed, and each one decides
   (`/usr/bin/xdg-open`, the generic path reachable on a bare Hyprland session) ends `search_desktop_file`
   in `env "$command" "$@"` — no fork into the background, because the entry it expects is a file manager
   that daemonises the way `nautilus --new-window` does. Measured with this plugin's entry installed and
-  the window up: `timeout 10 xdg-open ~/Dokumente` returned **124** (still waiting), while the window
-  *Yazi: Dokumente* was open and correct; the same command returned 0 the moment the window was closed.
+  the window up, while the home folder was still `~/Dokumente`: `timeout 10 xdg-open ~/Dokumente` returned
+  **124** (still waiting), while the window *Yazi: Dokumente* was open and correct; the same command
+  returned 0 the moment the window was closed. (The folder is `~/Documents` today and the window title
+  follows it; the commands above are quoted as they were run.)
   `uwsm-app` is what it waited on (`time uwsm-app -- sleep 4` → 4.0 s: it stays for the app's lifetime).
   `gio open` does **not** wait (GLib spawns and returns — measured: the window opens and the command exits
   immediately), and the bus service spawns detached with `start_new_session`. Hence the entry's

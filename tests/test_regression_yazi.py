@@ -174,7 +174,8 @@ class LauncherCase(unittest.TestCase):
 
     def test_it_can_hand_over_to_a_detached_copy(self):
         # A caller that runs this launcher in the foreground waits for `uwsm-app`, which stays for the
-        # window's lifetime — measured: `timeout 10 xdg-open ~/Dokumente` returned 124 while the window was
+        # window's lifetime — measured while the home folder was still ~/Dokumente: `timeout 10 xdg-open
+        # ~/Dokumente` returned 124 while the window was
         # open, because xdg-utils runs an entry's `Exec` with `env` and waits (it assumes a file manager
         # that daemonises, as Nautilus does). `--detach` re-invokes this same file in a session of its own,
         # so the one launch line below is still the only launch line, and the caller gets its status at once.
